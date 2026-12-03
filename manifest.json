@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
-  "description": "Filter Tekla and Revit objects by assembly and model properties, inspect 3D labels, and export scoped statistics.",
-  "version": "1.1.0",
+  "description": "Explore BIM objects, compare scoped quantities, and stream 3D labels for the full project or current camera view.",
+  "version": "1.2.0",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
   "url": "https://phamtienvinh.github.io/trimble-connect/index.html"
 }

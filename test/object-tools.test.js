@@ -60,7 +60,7 @@ test("camera projection rejects points behind the camera and layout preserves pr
   assert.equal(project(entries[3].position), null);
   const layout = placeLabels(entries, project, { width: 800, height: 400, size: 140, limit: 32 });
   assert.deepEqual(layout.map(({ key }) => key), ["revit:7", "tekla:8"]);
-  assert.deepEqual(placeLabels(entries, null, { limit: 32 }), [entries[0]]);
+  assert.deepEqual(placeLabels(entries, null, { limit: 2 }), entries.slice(0, 2));
 });
 
 test("Excel preserves the filtered scope and distinct records sharing a runtime ID", () => {

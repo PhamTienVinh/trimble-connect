@@ -4,8 +4,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0F172A" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#F3F6FA" />
+  <meta name="color-scheme" content="light" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
@@ -18,7 +18,7 @@
     <!-- Header -->
     <header id="app-header">
       <h1 id="app-title">
-        <span class="icon">⚙️</span> DDC Statistics
+        <span class="brand-mark" aria-hidden="true">D</span> DDC Statistics
       </h1>
       <div id="connection-status" class="status-badge disconnected">
         <span class="status-dot"></span>
@@ -27,23 +27,20 @@
     </header>
 
     <!-- Tab Navigation -->
-    <nav id="tab-nav">
-      <button class="tab-btn active" data-tab="objects" id="tab-objects-btn">
-        <span class="tab-icon">📋</span>
-        <span class="tab-label">Objects</span>
+    <nav id="tab-nav" role="tablist" aria-label="Công cụ mô hình">
+      <button class="tab-btn active" data-tab="objects" id="tab-objects-btn" type="button" role="tab" aria-controls="tab-objects" aria-selected="true">
+        <span class="tab-label">Đối tượng</span>
       </button>
-      <button class="tab-btn" data-tab="statistics" id="tab-statistics-btn">
-        <span class="tab-icon">📊</span>
+      <button class="tab-btn" data-tab="statistics" id="tab-statistics-btn" type="button" role="tab" aria-controls="tab-statistics" aria-selected="false" tabindex="-1">
         <span class="tab-label">Thống kê</span>
       </button>
-      <button class="tab-btn" data-tab="labels" id="tab-labels-btn">
-        <span class="tab-icon">🏷️</span>
-        <span class="tab-label">3 · Nhãn 3D</span>
+      <button class="tab-btn" data-tab="labels" id="tab-labels-btn" type="button" role="tab" aria-controls="tab-labels" aria-selected="false" tabindex="-1">
+        <span class="tab-label">Nhãn 3D</span>
       </button>
     </nav>
 
     <!-- Objects Tab -->
-    <div id="tab-objects" class="tab-content active">
+    <div id="tab-objects" class="tab-content active" role="tabpanel" aria-labelledby="tab-objects-btn">
       <div class="card">
         <!-- Search & Controls -->
         <div class="control-bar" id="objects-control-bar">
@@ -87,22 +84,12 @@
 
         <!-- Action Bar -->
         <div class="action-bar" id="objects-action-bar">
-          <button type="button" id="select-filter-results" class="action-btn btn-pastel-green" disabled>Chọn kết quả</button>
-          <button id="btn-isolate" class="action-btn btn-pastel-orange" title="Chỉ hiển thị đối tượng đã chọn (ẩn tất cả trừ selected)">
-            <span>👁️</span> Isolate
-          </button>
-          <button id="btn-reset" class="action-btn btn-pastel-pink" title="Reset selection &amp; view">
-            <span>🔄</span> Reset
-          </button>
-          <button id="btn-refresh" class="action-btn btn-pastel-green" title="Quét lại objects">
-            <span>♻️</span> Refresh
-          </button>
-          <button id="btn-collapse-all" class="action-btn btn-pastel-brown" title="Thu gọn tất cả nhóm">
-            <span>⏫</span> Thu gọn
-          </button>
-          <button id="btn-expand-all" class="action-btn btn-pastel-brown" title="Mở rộng tất cả nhóm">
-            <span>⏬</span> Mở rộng
-          </button>
+          <button type="button" id="select-filter-results" class="action-btn button-primary" disabled>Chọn kết quả</button>
+          <button id="btn-isolate" class="action-btn btn-pastel-orange" title="Chỉ hiển thị đối tượng đã chọn (ẩn tất cả trừ selected)">Chỉ hiện đã chọn</button>
+          <button id="btn-reset" class="action-btn btn-pastel-pink" title="Reset selection &amp; view">Đặt lại</button>
+          <button id="btn-refresh" class="action-btn btn-pastel-green" title="Quét lại objects">Quét lại</button>
+          <button id="btn-collapse-all" class="action-btn btn-pastel-brown" title="Thu gọn tất cả nhóm">Thu gọn nhóm</button>
+          <button id="btn-expand-all" class="action-btn btn-pastel-brown" title="Mở rộng tất cả nhóm">Mở rộng nhóm</button>
         </div>
       </div>
 
@@ -110,7 +97,7 @@
         <!-- Stats Summary -->
         <div id="objects-summary" class="summary-bar">
           <div class="summary-row summary-counts">
-            <span id="total-objects-count">0 objects</span>
+            <span id="total-objects-count">0 đối tượng</span>
             <span class="divider">|</span>
             <span id="selected-objects-count">0 đã chọn</span>
             <span class="divider">|</span>
@@ -127,7 +114,7 @@
         <div id="object-tree" class="tree-container">
           <div class="placeholder" id="tree-placeholder">
             <div class="placeholder-icon">📦</div>
-            <p>Đang chờ model được load...</p>
+            <p>Mở mô hình 3D để bắt đầu.</p>
             <p class="placeholder-sub">Mở file IFC trong Trimble Connect 3D Viewer</p>
           </div>
         </div>
@@ -141,163 +128,107 @@
       <!-- Loading -->
       <div id="loading-overlay" class="loading-overlay" style="display:none;">
         <div class="spinner"></div>
-        <p>Đang quét objects...</p>
+        <p>Đang đọc đối tượng…</p>
       </div>
     </div>
 
-    <!-- Statistics Tab -->
-    <div id="tab-statistics" class="tab-content">
-      <div class="card">
-        <!-- Stats Controls -->
-        <div class="control-bar" id="stats-control-bar">
-          <div class="control-row">
-            <label for="stats-group-by" class="control-label">Nhóm theo:</label>
-            <select id="stats-group-by">
-              <option value="assemblyContainer">📦 Assembly Container</option>
-              <option value="assemblyName">Assembly Name</option>
-              <option value="assemblyPos">Assembly Pos / Mark</option>
-              <option value="assemblyPosCode">Assembly Position Code</option>
-              <option value="partPos">Part Pos / Mark</option>
-              <option value="sourceApp">Phần mềm nguồn</option>
-              <option value="modelName">Model</option>
-              <option value="level">Tầng</option>
-              <option value="revitCategory">Revit Category</option>
-              <option value="revitFamily">Revit Family</option>
-              <option value="name">Tên</option>
-              <option value="profile">Profile Name</option>
-              <option value="referenceName">Reference Name</option>
-              <option value="group">Group</option>
-              <option value="objectType">Object Type</option>
-              <option value="ifcClass">IFC Class</option>
-              <option value="material">Vật liệu</option>
-            </select>
-          </div>
-          <!-- Container Search (visible in Assembly Container mode) -->
-          <div class="control-row container-search-row" id="container-search-row">
-            <div class="search-wrapper container-search-wrapper">
-              <span class="search-icon">🔍</span>
-              <input type="text" id="container-search-input" class="filter-input" placeholder="Tìm assembly: name, pos, code..." autocomplete="off" />
-              <button id="container-search-clear" class="icon-btn" title="Xóa tìm kiếm" style="display:none;">✕</button>
-            </div>
-            <button id="btn-container-isolate" class="action-btn btn-pastel-orange" title="Isolate assembly containers đã chọn">
-              <span>👁️</span> Isolate
-            </button>
-          </div>
-          <div class="control-row">
-            <label class="toggle-label">
-              <input type="checkbox" id="stats-all-toggle" checked />
-              <span class="toggle-slider"></span>
-              <span>Toàn bộ dự án</span>
-            </label>
-            <label for="stats-filter-scope">Phạm vi</label>
-            <select id="stats-filter-scope">
-              <option value="selection">Toàn bộ / đã chọn</option>
-              <option value="filtered">Kết quả lọc</option>
-            </select>
-          </div>
+
+    <section id="tab-statistics" class="tab-content" role="tabpanel" aria-labelledby="tab-statistics-btn">
+      <div class="statistics-toolbar">
+        <div class="statistics-field">
+          <label for="stats-filter-scope">Phạm vi</label>
+          <select id="stats-filter-scope">
+            <option value="all">Toàn bộ dự án</option>
+            <option value="selected">Đối tượng đã chọn</option>
+            <option value="filtered">Kết quả lọc ở Đối tượng</option>
+          </select>
         </div>
+        <div class="statistics-field">
+          <label for="stats-group-by">Nhóm theo</label>
+          <select id="stats-group-by">
+            <option value="assemblyContainer">Cụm lắp dựng</option>
+            <option value="assemblyName">Tên Assembly</option>
+            <option value="assemblyPos">Assembly Pos / Mark</option>
+            <option value="assemblyPosCode">Assembly Position Code</option>
+            <option value="partPos">Part Pos / Mark</option>
+            <option value="sourceApp">Phần mềm nguồn</option>
+            <option value="modelName">Mô hình</option>
+            <option value="level">Tầng</option>
+            <option value="revitCategory">Revit Category</option>
+            <option value="revitFamily">Revit Family</option>
+            <option value="name">Tên đối tượng</option>
+            <option value="profile">Tiết diện</option>
+            <option value="referenceName">Reference Name</option>
+            <option value="group">Nhóm</option>
+            <option value="objectType">Loại đối tượng</option>
+            <option value="ifcClass">Lớp IFC</option>
+            <option value="material">Vật liệu</option>
+          </select>
+        </div>
+        <button id="btn-export-scope" class="action-btn button-primary" type="button" disabled>Xuất Excel</button>
       </div>
 
-      <!-- Compact Stats Strip -->
-      <p id="stats-quantity-status" class="object-scan-status" role="status"></p>
-      <div class="stats-strip" id="stats-cards">
-        <div class="stats-strip-counters">
-          <div class="strip-count bg-pastel-pink" id="card-total-objects" style="padding: 8px 12px; border-radius: 8px;">
-            <span class="strip-count-icon">📦</span>
-            <span class="strip-count-val" id="stat-total-objects">0</span>
-            <span class="strip-count-lbl">obj</span>
-          </div>
-          <div class="strip-sep"></div>
-          <div class="strip-count bg-pastel-brown" id="card-total-groups" style="padding: 8px 12px; border-radius: 8px;">
-            <span class="strip-count-icon">📁</span>
-            <span class="strip-count-val" id="stat-total-groups">0</span>
-            <span class="strip-count-lbl">nhóm</span>
-          </div>
+      <section class="statistics-results" id="statistics-results" aria-label="Kết quả thống kê" data-mode="all">
+        <div class="statistics-overview">
+          <strong id="stats-result-count">0 đối tượng</strong>
+          <span id="stats-group-count">0 nhóm</span>
+          <span id="stats-selection-count" aria-live="polite" hidden></span>
         </div>
-        <div class="stats-strip-metrics">
-          <div class="strip-metric bg-pastel-green" id="card-volume">
-            <span class="strip-metric-label">📐 Thể tích</span>
-            <div class="strip-metric-vals">
-              <span class="strip-tag gross">G</span><span class="strip-val" id="stat-total-gross-volume">0 m³</span>
-              <span class="strip-tag net">N</span><span class="strip-val" id="stat-total-net-volume">0 m³</span>
-            </div>
+        <div class="statistics-tools">
+          <div class="statistics-search">
+            <input id="stats-search" type="search" aria-label="Tìm nhóm hoặc cấu kiện" placeholder="Tìm nhóm, tên, mã hoặc mô hình…" autocomplete="off" />
           </div>
-          <div class="strip-metric bg-pastel-orange" id="card-area">
-            <span class="strip-metric-label">📏 Diện tích</span>
-            <div class="strip-metric-vals">
-              <span class="strip-tag gross">G</span><span class="strip-val" id="stat-total-gross-area">0 m²</span>
-              <span class="strip-tag net">N</span><span class="strip-val" id="stat-total-net-area">0 m²</span>
-            </div>
+          <div class="metric-switch" id="stats-metric-switch" role="group" aria-label="Kiểu số liệu">
+            <button type="button" data-mode="all" aria-pressed="true">Gross + Net</button>
+            <button type="button" data-mode="gross" aria-pressed="false">Gross</button>
+            <button type="button" data-mode="net" aria-pressed="false">Net</button>
           </div>
-          <div class="strip-metric bg-pastel-red" id="card-weight">
-            <span class="strip-metric-label">⚖️ Khối lượng</span>
-            <div class="strip-metric-vals">
-              <span class="strip-tag gross">G</span><span class="strip-val" id="stat-total-gross-weight">0 kg</span>
-              <span class="strip-tag net">N</span><span class="strip-val" id="stat-total-net-weight">0 kg</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card flex-1 table-card">
-        <!-- Export Buttons -->
-        <div class="action-bar" id="stats-action-bar">
-          <button id="btn-export-all" class="action-btn export" title="Xuất toàn bộ dự án ra Excel">
-            <span>📥</span> Xuất Excel (Tất cả)
-          </button>
-          <button id="btn-export-selected" class="action-btn export-secondary" title="Xuất đối tượng đã chọn hoặc kết quả lọc ra Excel">
-            <span>📥</span> Xuất Excel (Đã chọn)
-          </button>
+          <button type="button" class="action-btn" id="btn-container-isolate" aria-pressed="false" disabled>Chỉ hiện đã chọn</button>
         </div>
 
-        <!-- Table Column Toggle -->
-        <div class="table-toggle-bar" id="table-toggle-bar">
-          <span class="table-toggle-label">Hiển thị:</span>
-          <div class="table-toggle-group">
-            <button class="table-toggle-btn active" data-mode="all" id="toggle-all-cols">Tất cả</button>
-            <button class="table-toggle-btn" data-mode="gross" id="toggle-gross-cols">Gross</button>
-            <button class="table-toggle-btn" data-mode="net" id="toggle-net-cols">Net</button>
-          </div>
-        </div>
-
-        <!-- Stats Table -->
-        <div id="stats-table-container" class="table-container">
-          <table id="stats-table">
-            <thead>
-              <tr>
-                <th>Nhóm</th>
-                <th>SL</th>
-                <th class="col-gross">V Gross (m³)</th>
-                <th class="col-net">V Net (m³)</th>
-                <th class="col-gross">A Gross (m²)</th>
-                <th class="col-net">A Net (m²)</th>
-                <th class="col-gross">W Gross (kg)</th>
-                <th class="col-net">W Net (kg)</th>
+        <div id="stats-table-container" class="statistics-table-scroll">
+          <table id="stats-table" role="table" aria-label="Định lượng theo nhóm" hidden>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">Nhóm / đối tượng</th>
+                <th scope="col" role="columnheader">Số lượng</th>
+                <th scope="col" role="columnheader">Thể tích <span>m³</span></th>
+                <th scope="col" role="columnheader">Diện tích <span>m²</span></th>
+                <th scope="col" role="columnheader">Khối lượng <span>kg</span></th>
               </tr>
             </thead>
-            <tbody id="stats-table-body">
-            </tbody>
-            <tfoot id="stats-table-footer">
-            </tfoot>
+            <tbody id="stats-table-body" role="rowgroup"></tbody>
+            <tfoot id="stats-table-footer" role="rowgroup"></tfoot>
           </table>
-          <div class="placeholder" id="stats-placeholder">
-            <div class="placeholder-icon">📊</div>
-            <p>Chưa có dữ liệu thống kê</p>
-            <p class="placeholder-sub">Chuyển qua tab Objects và quét model trước</p>
+          <p class="statistics-empty" id="stats-placeholder" role="status">Mở mô hình 3D để xem thống kê.</p>
+        </div>
+        <div class="statistics-footer">
+          <p id="stats-quantity-status" role="status"></p>
+          <div class="panel-pagination" id="stats-pagination" hidden>
+            <button type="button" id="stats-prev-page" class="btn-subtle" disabled>Trước</button>
+            <span id="stats-page-number" aria-live="polite"></span>
+            <button type="button" id="stats-next-page" class="btn-subtle" disabled>Sau</button>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
+    </section>
 
     <!-- Labels Tab -->
-    <div id="tab-labels" class="tab-content">
+    <div id="tab-labels" class="tab-content" role="tabpanel" aria-labelledby="tab-labels-btn">
       <div class="card">
         <!-- Label Controls -->
         <div class="control-bar" id="labels-control-bar">
           <div class="control-row">
-            <label for="label-field-select" class="control-label">Hiển thị:</label>
+            <label for="label-display-mode" class="control-label">Chế độ nhãn</label>
+            <select id="label-display-mode">
+              <option value="all">Toàn bộ nhãn</option>
+              <option value="adaptive">Gọn theo góc nhìn</option>
+            </select>
+          </div>
+          <div class="control-row">
+            <label for="label-field-select" class="control-label">Nội dung nhãn</label>
             <select id="label-field-select">
-              <option value="smartName" selected>Tên và thông tin cấu kiện</option>
+              <option value="smartName" selected>Tên + thông tin</option>
               <option value="ifcType">🏢 IFC Type / Tiết diện chung (Beam / Member / Column Type)</option>
               <option value="ifcBeamType">🪵 Ifc Beam Type (Dầm)</option>
               <option value="ifcMemberType">🏗️ Ifc Member Type (Thanh kết cấu)</option>
@@ -326,16 +257,16 @@
             </select>
           </div>
           <div class="control-row">
-            <label class="control-label">Áp dụng cho:</label>
+            <label for="label-scope-select" class="control-label">Phạm vi</label>
             <select id="label-scope-select">
-              <option value="all">Tất cả objects</option>
+              <option value="all">Toàn bộ dự án</option>
               <option value="selected">Chỉ đã chọn</option>
               <option value="filtered">Kết quả lọc ở công cụ Objects</option>
               <option value="visible">Đang hiển thị trong Viewer</option>
             </select>
           </div>
           <div class="control-row">
-            <label class="control-label">Loại cấu kiện:</label>
+            <label for="label-category-select" class="control-label">Loại đối tượng</label>
             <select id="label-category-select">
               <option value="all" selected>Tất cả đối tượng</option>
               <option value="structural">🎯 Khung kết cấu chính (Dầm, Cột, Member, Giằng)</option>
@@ -353,8 +284,8 @@
               <option value="other">Loại khác</option>
             </select>
           </div>
-          <div class="control-row">
-            <label for="label-limit-select" class="control-label">Số nhãn tối đa trên 3D</label>
+          <div class="control-row" id="label-density-control" hidden>
+            <label for="label-limit-select" class="control-label">Giới hạn nhãn gọn</label>
             <select id="label-limit-select">
               <option value="16">16</option>
               <option value="32" selected>32</option>
@@ -364,13 +295,10 @@
 
           <!-- Collapsible Customization Section -->
           <div class="label-custom-accordion" id="label-custom-accordion">
-            <div class="label-custom-header" id="label-custom-header" title="Nhấp để mở/đóng bảng tùy biến nhãn">
-              <div class="label-custom-title">
-                <span>🎨</span>
-                <span>Tùy biến màu sắc, cỡ chữ &amp; độ to nhỏ</span>
-              </div>
-              <span class="label-custom-toggle-icon" id="label-custom-toggle-icon">▼</span>
-            </div>
+            <button type="button" class="label-custom-header" id="label-custom-header" aria-expanded="false" aria-controls="label-custom-body">
+              <span class="label-custom-title">Kiểu nhãn và vị trí</span>
+              <span class="label-custom-toggle-icon" id="label-custom-toggle-icon" aria-hidden="true">▼</span>
+            </button>
 
             <div class="label-custom-body" id="label-custom-body">
               <!-- Live Preview of Label -->
@@ -549,80 +477,41 @@
 
         <!-- Label Action Bar -->
         <div class="action-bar" id="labels-action-bar">
-          <button id="btn-show-labels" class="action-btn btn-pastel-green" title="Hiện labels lên 3D view">
-            <span>🏷️</span> Hiện Labels
-          </button>
-          <button id="btn-stop-labels" class="action-btn btn-pastel-pink" style="display:none;" title="Dừng quá trình tải nhãn">
-            <span>⏹</span> Dừng tải
-          </button>
-          <button id="btn-clear-labels" class="action-btn btn-pastel-pink" title="Xóa tất cả labels">
-            <span>🗑️</span> Xóa Labels
-          </button>
-          <button id="btn-toggle-labels" class="action-btn btn-pastel-orange" title="Bật/Tắt labels">
-            <span>👁️</span> Ẩn/Hiện
-          </button>
-          <button id="btn-refresh-labels" class="action-btn btn-pastel-brown" title="Cập nhật lại labels">
-            <span>🔄</span> Refresh
-          </button>
-          <button id="btn-reset-3d-model" class="action-btn btn-pastel-pink" title="Khôi phục mô hình 3D nếu bị ẩn hoặc mất view">
-            <span>🔄</span> Khôi phục 3D
-          </button>
+          <button id="btn-show-labels" class="action-btn btn-pastel-green" title="Hiện labels lên 3D view">Hiện nhãn</button>
+          <button id="btn-stop-labels" class="action-btn btn-pastel-pink" style="display:none;" title="Dừng quá trình tải nhãn">Tạm dừng</button>
+          <button id="btn-toggle-labels" class="action-btn btn-pastel-orange" type="button" hidden>Ẩn nhãn</button>
+          <button id="btn-refresh-labels" class="action-btn btn-pastel-brown" title="Đọc lại vị trí và cập nhật nhãn" hidden>Cập nhật nhãn</button>
+          <button id="btn-reset-3d-model" class="action-btn btn-pastel-pink" title="Khôi phục mô hình 3D nếu bị ẩn hoặc mất view">Khôi phục góc nhìn</button>
         </div>
       </div>
 
       <!-- Label Status & Info -->
       <div class="card flex-1 label-info-card">
         <div class="label-status-bar" id="label-status-bar">
-          <div class="label-status-row">
+          <div class="label-status-row" role="status">
             <span class="label-status-icon" id="label-status-icon">⭕</span>
-            <span class="label-status-text" id="label-status-text">Chưa hiển thị labels</span>
+            <span class="label-status-text" id="label-status-text">Đang chờ mô hình</span>
           </div>
           <div id="label-progress-container" class="label-progress-wrapper" style="display:none;">
             <div id="label-progress-fill" class="label-progress-fill"></div>
           </div>
           <div class="label-status-row label-stats" id="label-stats-row" style="display:none">
-            <span id="label-count-display">0 labels</span>
-            <span class="divider">|</span>
-            <span id="label-field-display">—</span>
+            <span id="label-count-display">0 nhãn</span>
           </div>
+          <p id="label-coverage-note" hidden></p>
         </div>
 
-        <!-- Label Guide -->
-        <div class="label-guide" id="label-guide">
-          <div class="label-guide-content">
-            <div class="label-guide-icon">🏷️</div>
-            <h3>3D Labels — Hiển thị thông tin trực tiếp trên view</h3>
-            <div class="label-guide-steps">
-              <div class="label-guide-step">
-                <span class="step-num">1</span>
-                <span>Chọn trường thông tin: <strong>Tên Object</strong>, <strong>Assembly Pos</strong>, <strong>Khối lượng</strong>...</span>
-              </div>
-              <div class="label-guide-step">
-                <span class="step-num">2</span>
-                <span>Tùy chỉnh <strong>màu sắc, cỡ chữ, độ to nhỏ</strong> tại mục tùy biến nếu cần</span>
-              </div>
-              <div class="label-guide-step">
-                <span class="step-num">3</span>
-                <span>Nhấn nút <strong style="color:var(--success);">"Hiện Labels"</strong> để gắn thẻ lên mô hình 3D</span>
-              </div>
-              <div class="label-guide-step">
-                <span class="step-num">4</span>
-                <span>Nhấp vào từng mục trong danh sách checklist để <strong>tự động định vị cấu kiện</strong> trên 3D</span>
-              </div>
-            </div>
-            <div class="label-guide-tips">
-              <p>💡 <strong>Mẹo:</strong> Nếu cấu kiện không có Profile Name, hệ thống sẽ tự động dùng Tên cấu kiện thay thế để không bị trống nhãn!</p>
-              <p>Khi nhiều nhãn ở gần nhau, danh sách bên dưới vẫn cho phép chọn và xem chi tiết từng đối tượng.</p>
-            </div>
-          </div>
-        </div>
+        <p class="label-guide" id="label-guide">Nhãn đang tắt. Bấm Hiện nhãn để gắn thông tin lên mô hình.</p>
 
         <!-- Label List Preview -->
         <section id="label-object-details" class="label-object-details" aria-label="Thuộc tính đối tượng" hidden></section>
         <div class="label-preview-container" id="label-preview-container" style="display:none">
           <div class="label-preview-header">
-            <span>📋 Danh sách Labels đang hiển thị</span>
+            <span>Đối tượng trong phạm vi nhãn</span>
             <span id="label-preview-count" class="label-preview-badge">0</span>
+          </div>
+          <div class="label-preview-search">
+            <input type="search" id="label-preview-search" aria-label="Tìm đối tượng trong danh sách nhãn" placeholder="Tìm tên, mã hoặc mô hình…" autocomplete="off" />
           </div>
           <div class="label-preview-list" id="label-preview-list">
           </div>

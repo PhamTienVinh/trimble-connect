@@ -7,6 +7,7 @@
 
 import { connect } from "trimble-connect-workspace-api";
 import "./styles.css";
+import "./panel.css";
 import { initObjectExplorer } from "./objectExplorer.js";
 import { initSteelStatistics } from "./steelStatistics.js";
 import { initLabelManager } from "./labelManager.js";
@@ -49,17 +50,30 @@ function setConnectionStatus(connected, text) {
 
 // ── Tab Switching ──
 function initTabs() {
-  const tabBtns = document.querySelectorAll(".tab-btn");
+  const tabBtns = [...document.querySelectorAll(".tab-btn")];
   const tabContents = document.querySelectorAll(".tab-content");
 
   tabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const tabId = btn.dataset.tab;
-      tabBtns.forEach((b) => b.classList.remove("active"));
+      tabBtns.forEach((tab) => {
+        const active = tab === btn;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+      });
       tabContents.forEach((c) => c.classList.remove("active"));
-      btn.classList.add("active");
       document.getElementById(`tab-${tabId}`).classList.add("active");
       window.dispatchEvent(new CustomEvent("tab-changed", { detail: tabId }));
+    });
+    btn.addEventListener("keydown", (event) => {
+      const current = tabBtns.indexOf(btn);
+      const advance = { ArrowLeft: -1, ArrowRight: 1, Home: -current, End: tabBtns.length - current - 1 }[event.key];
+      if (advance === undefined) return;
+      event.preventDefault();
+      const next = tabBtns[(current + advance + tabBtns.length) % tabBtns.length];
+      next.focus();
+      next.click();
     });
   });
 }
@@ -106,7 +120,7 @@ async function init() {
 
     // Initialize feature modules — pass api and viewer references
     initObjectExplorer(api, viewer);
-    initSteelStatistics(api, viewer);
+    initSteelStatistics();
     initLabelManager(api, viewer);
 
     // Check if models are already loaded

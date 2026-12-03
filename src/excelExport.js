@@ -52,7 +52,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     return;
   }
 
-  const { modelNames = [], savedContainers = [], getChildrenFn,
+  const { modelNames = [], savedContainers = [], getChildrenFn, summaryGroup,
     scopeLabel = selectedOnly ? "Đã chọn" : "Toàn bộ dự án" } = options;
 
   const wb = XLSX.utils.book_new();
@@ -65,9 +65,10 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   // ══════════════════════════════════════════════════════════════════════════
   const groups = Object.create(null);
   for (const obj of data) {
-    const key = getGroupKey(obj, groupBy) || "(Không xác định)";
+    const group = summaryGroup?.(obj);
+    const key = group?.key ?? (getGroupKey(obj, groupBy) || "(Không xác định)");
     if (!groups[key]) {
-      groups[key] = { count: 0, netVolume: 0, grossVolume: 0, netWeight: 0, grossWeight: 0, grossArea: 0, netArea: 0 };
+      groups[key] = { label: group?.label ?? key, count: 0, netVolume: 0, grossVolume: 0, netWeight: 0, grossWeight: 0, grossArea: 0, netArea: 0 };
     }
     groups[key].count++;
     groups[key].netVolume += obj.netVolume || obj.volume || 0;
@@ -102,7 +103,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     totalGrossArea += g.grossArea;
     totalNetArea += g.netArea;
     summaryRows.push([
-      key, g.count,
+      g.label, g.count,
       r(g.grossVolume, 6), r(g.netVolume, 6),
       r(g.grossArea, 4), r(g.netArea, 4),
       r(g.grossWeight, 2), r(g.netWeight, 2)

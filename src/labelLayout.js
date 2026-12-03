@@ -52,8 +52,12 @@ export function makeProjector(camera, width, height) {
 
 export function placeLabels(entries, project, { width, height, size, limit }) {
   if (!project) {
-    for (const entry of entries) return [entry];
-    return [];
+    const fallback = [];
+    for (const entry of entries) {
+      fallback.push(entry);
+      if (fallback.length >= limit) break;
+    }
+    return fallback;
   }
   const visible = [];
   const cells = new Map();

@@ -8,6 +8,11 @@ function makeElement() {
   element.value = "";
   element.querySelector = () => null;
   element.querySelectorAll = () => [];
+  element.setAttribute = () => {};
+  element.classList = { contains: () => false, toggle: () => {} };
+  element.replaceChildren = () => {};
+  element.append = () => {};
+  element.selectedOptions = [];
   return element;
 }
 
@@ -17,12 +22,21 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     readyState: "loading",
     addEventListener() {},
     querySelectorAll: () => [],
+    createElement(tag) {
+      if (tag !== "canvas") return makeElement();
+      const ctx = new Proxy({ measureText: (text) => ({ width: text.length * 10 }) }, {
+        get: (target, key) => target[key] || (() => {}),
+      });
+      return { getContext: () => ctx, toDataURL: () => "data:image/png;base64,mock" };
+    },
     getElementById(id) {
       if (!ui.has(id)) ui.set(id, makeElement());
       return ui.get(id);
     },
   };
   globalThis.window = new EventTarget();
+  window.innerWidth = 730;
+  window.screen = { availWidth: 1440, availHeight: 900 };
   const originalInterval = globalThis.setInterval;
   const intervals = [];
   globalThis.setInterval = (...args) => {
@@ -86,6 +100,57 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     await new Promise(setImmediate);
     assert.deepEqual(selectionCalls.at(-1), { modelObjectIds: [{ modelId: "revit", objectRuntimeIds: [7] }] });
     assert.equal(explorer.getSelectedObjects()[0].name, "Wall 7");
+
+    // More than five times the old camera-independent label limit.
+    const catalogs = ["tekla", "revit"].map((modelId) => ({
+      modelId,
+      objects: Array.from({ length: 84 }, (_, id) => ({ id: id + 1, class: "IfcBeam", product: { name: modelId + " beam " + id } })),
+    }));
+    const systemIcon = { id: 42 };
+    const icons = new Map([[42, systemIcon]]);
+    viewer.getObjects = async () => catalogs;
+    viewer.getObjectProperties = async (model, ids) => catalogs.find(({ modelId }) => modelId === model).objects
+      .filter(({ id }) => ids.includes(id));
+    viewer.getHierarchyChildren = async () => [];
+    viewer.getObjectBoundingBoxes = async (model, ids) => ids.filter((id) => id !== 84).reverse().map((id) => ({
+      id,
+      boundingBox: {
+        min: { x: id + (model === "tekla" ? 0 : 1000), y: 0, z: 0 },
+        max: { x: id + (model === "tekla" ? 0 : 1000), y: 2, z: 1 },
+      },
+    }));
+    viewer.getObjectPositions = async (model, ids) => model === "tekla" && ids.includes(84)
+      ? [{ id: 84, position: { x: 84, y: 1, z: 1 } }]
+      : [];
+    viewer.addIcon = async (batch) => {
+      assert.ok(batch.length <= 16);
+      for (const icon of batch) icons.set(icon.id, icon);
+    };
+    viewer.removeIcon = async (batch) => batch.forEach(({ id }) => icons.delete(id));
+    let cameraRequests = 0;
+    viewer.getCamera = async () => {
+      cameraRequests++;
+      throw new Error("camera unavailable");
+    };
+    await explorer.scanObjects();
+    assert.equal(explorer.getAllObjects().length, 168);
+    const labelManager = await server.ssrLoadModule("/src/labelManager.js");
+    labelManager.initLabelManager({}, viewer);
+    await labelManager.applyLabels();
+    await until(() => document.getElementById("label-status-text").textContent === "Đã xử lý toàn bộ phạm vi nhãn.");
+    assert.equal(icons.size, 168, "167 objects plus an unrelated icon");
+    assert.equal(cameraRequests, 0, "full mode does not depend on camera data");
+    assert.equal(new Set([...icons.values()].filter((icon) => icon.position).map((icon) => icon.position.x)).size, 167);
+    assert.equal(document.getElementById("label-coverage-note").textContent, "1 chưa có vị trí 3D");
+    const displayMode = document.getElementById("label-display-mode");
+    displayMode.value = "adaptive";
+    displayMode.dispatchEvent(new Event("change"));
+    await until(() => document.getElementById("label-status-text").textContent.includes("tập nhãn ưu tiên"));
+    assert.equal(icons.size, 17, "adaptive fallback displays 16 labels and preserves unrelated icons");
+    assert.ok(cameraRequests > 0);
+    await labelManager.clearLabels();
+    await until(() => document.getElementById("label-status-text").textContent === "Nhãn 3D đang tắt");
+    assert.deepEqual([...icons.values()], [systemIcon]);
   } finally {
     for (const interval of intervals) clearInterval(interval);
     await server.close();
@@ -94,3 +159,9 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     delete globalThis.document;
   }
 });
+
+async function until(predicate) {
+  const end = Date.now() + 3000;
+  while (!predicate() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(predicate(), "Viewer operation reached its expected end state");
+}

@@ -5,10 +5,12 @@ import {
   getSelectedObjects,
   getSelectedIds,
   getFilteredObjects,
+  setObjectSelection,
 } from "./objectExplorer.js";
 import { onEvent } from "./main.js";
 import { buildFieldCatalog, FILTER_GROUPS, objectKey, readField } from "./objectCatalog.js";
-import { finitePoint, makeProjector, placeLabels } from "./labelLayout.js";
+import { makeProjector, placeLabels } from "./labelLayout.js";
+import { resolveLabelGeometry } from "./labelGeometry.js";
 
 
 let viewerRef = null;
@@ -17,6 +19,15 @@ let currentLabelField = "smartName";
 let labelScope = "all";
 let labelCategory = "all";
 let labelLimit = 32;
+let labelDisplayMode = "all";
+let geometryVersion = 0;
+let compactCanvas;
+const uncertainIcons = new Map();
+const resolved = new Set();
+const positioned = new Map();
+const pendingIcons = new Map();
+const renderFailures = new Set();
+let counts = { noPosition: 0, noField: 0, unavailable: 0 };
 let labelEpoch = 0;
 let styleRevision = "";
 let camera = null;
@@ -26,6 +37,8 @@ let renderTimer = null;
 let rendering = false;
 let renderAgain = false;
 let previewPage = 0;
+let previewQuery = "";
+let autoOpened = false;
 let warmIndex = 0;
 let focusedObject = null;
 let targetObjects = [];
@@ -285,71 +298,6 @@ export const LABEL_FIELD_OPTIONS = [
  * Trích xuất Bounding Box từ đối tượng trả về của TC Workspace API
  * Kiểm tra chặt chẽ isFinite cho tất cả 6 trục (X, Y, Z, min, max) để không bao giờ lọt NaN vào Three.js!
  */
-function extractBoundingBox(item) {
-  if (!item) return null;
-
-  const box = item.boundingBox || item.box || item;
-  if (box && box.min && box.max) {
-    const minX = Number(box.min.x !== undefined ? box.min.x : box.min[0]);
-    const minY = Number(box.min.y !== undefined ? box.min.y : box.min[1]);
-    const minZ = Number(box.min.z !== undefined ? box.min.z : box.min[2]);
-    const maxX = Number(box.max.x !== undefined ? box.max.x : box.max[0]);
-    const maxY = Number(box.max.y !== undefined ? box.max.y : box.max[1]);
-    const maxZ = Number(box.max.z !== undefined ? box.max.z : box.max[2]);
-
-    if (
-      isFinite(minX) && isFinite(minY) && isFinite(minZ) &&
-      isFinite(maxX) && isFinite(maxY) && isFinite(maxZ)
-    ) {
-      return {
-        min: { x: minX, y: minY, z: minZ },
-        max: { x: maxX, y: maxY, z: maxZ },
-      };
-    }
-  }
-
-  if (Array.isArray(item) && item.length >= 6) {
-    const minX = Number(item[0]);
-    const minY = Number(item[1]);
-    const minZ = Number(item[2]);
-    const maxX = Number(item[3]);
-    const maxY = Number(item[4]);
-    const maxZ = Number(item[5]);
-    if (
-      isFinite(minX) && isFinite(minY) && isFinite(minZ) &&
-      isFinite(maxX) && isFinite(maxY) && isFinite(maxZ)
-    ) {
-      return {
-        min: { x: minX, y: minY, z: minZ },
-        max: { x: maxX, y: maxY, z: maxZ },
-      };
-    }
-  }
-
-  if (item.minX !== undefined && item.maxX !== undefined) {
-    const minX = Number(item.minX);
-    const minY = Number(item.minY);
-    const minZ = Number(item.minZ);
-    const maxX = Number(item.maxX);
-    const maxY = Number(item.maxY);
-    const maxZ = Number(item.maxZ);
-    if (
-      isFinite(minX) && isFinite(minY) && isFinite(minZ) &&
-      isFinite(maxX) && isFinite(maxY) && isFinite(maxZ)
-    ) {
-      return {
-        min: { x: minX, y: minY, z: minZ },
-        max: { x: maxX, y: maxY, z: maxZ },
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Tự động phát hiện tỉ lệ chuyển đổi đơn vị tọa độ (mm -> m)
- */
 function hexToRgba(hex, alpha = 1.0) {
   let cleanHex = (hex || "#2563EB").replace("#", "");
   if (cleanHex.length === 3) {
@@ -366,7 +314,7 @@ function hexToRgba(hex, alpha = 1.0) {
  * Tạo icon Ghim 3D dạng Pin Marker sắc nét trong Square Canvas (512x512 PNG)
  * Điểm chóp nhọn của ghim đặt chính xác tại (cx, cy) để chạm đúng bề mặt 3D!
  */
-function createPinMarkerCanvas(color = "#2563EB", textSymbol = "📍") {
+function createPinMarkerCanvas(color = "#2563EB", textSymbol = "📍", pixels = 512) {
   const squareSize = 512;
   const canvas = document.createElement("canvas");
   canvas.width = squareSize;
@@ -421,7 +369,7 @@ function createPinMarkerCanvas(color = "#2563EB", textSymbol = "📍") {
   ctx.fillText(textSymbol, cx, headCy);
 
   return {
-    dataUrl: canvas.toDataURL("image/png"),
+    dataUrl: encodeSprite(canvas, pixels),
     squareSize,
   };
 }
@@ -440,7 +388,7 @@ function createPinMarkerCanvas(color = "#2563EB", textSymbol = "📍") {
  * -> Tự động co cỡ chữ thông minh (auto-fit) để nội dung luôn nằm gọn bên trong thẻ,
  *    bảo đảm 100% KHÔNG BAO GIỜ BỊ CẮT XÉN CHỮ (anti-clipping)!
  */
-function createLabelBadgeCanvas(text, iconSymbol = "🏷️", subText = null, category = "other") {
+function createLabelBadgeCanvas(text, iconSymbol = "🏷️", subText = null, category = "other", pixels = 512) {
   const fontFace = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
 
   // Xác định màu nền hiệu dụng (nếu bật tô màu theo loại)
@@ -690,7 +638,7 @@ function createLabelBadgeCanvas(text, iconSymbol = "🏷️", subText = null, ca
   }
 
   return {
-    dataUrl: canvas.toDataURL("image/png"),
+    dataUrl: encodeSprite(canvas, pixels),
     squareSize,
   };
 }
@@ -756,13 +704,22 @@ function renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displ
 
 export function initLabelManager(api, viewer) {
   viewerRef = viewer;
-  document.getElementById("tab-labels-btn").addEventListener("click", () => {
-    if (!labelsEnabled) applyLabels();
+  const openTab = () => {
+    if (!autoOpened) applyLabels();
+  };
+  window.addEventListener("tab-changed", (event) => {
+    if (event.detail === "labels") openTab();
+  });
+  document.getElementById("label-preview-search").addEventListener("input", (event) => {
+    previewQuery = event.target.value.trim().toLocaleLowerCase("vi");
+    previewPage = 0;
+    renderPreviewList();
   });
   document.getElementById("label-prev-page").addEventListener("click", () => changePreviewPage(-1));
   document.getElementById("label-next-page").addEventListener("click", () => changePreviewPage(1));
   window.addEventListener("objects-scanned", () => {
     geometryCache.clear();
+    geometryVersion++;
     const select = document.getElementById("label-field-select");
     select.querySelectorAll("optgroup").forEach((group) => group.remove());
     const known = new Set([...select.options].map((option) => option.value));
@@ -791,18 +748,18 @@ export function initLabelManager(api, viewer) {
     const selected = getSelectedIds();
     if (selected.size === 1) {
       focusedObject = getSelectedObjects()[0] || null;
-      const index = focusedObject && targetIndex.get(objectKey(focusedObject));
-      if (Number.isInteger(index)) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
+      if (focusedObject) locatePreviewObject(objectKey(focusedObject));
       renderPreviewList();
       renderObjectDetails();
     }
     if (labelScope === "selected") applyLabels();
-    else scheduleLabelRender();
+    else if (labelDisplayMode === "adaptive") scheduleLabelRender();
   });
-  window.addEventListener("resize", () => { if (labelsEnabled) scheduleLabelRender(); });
+  window.addEventListener("resize", () => { if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(); });
+  window.addEventListener("objects-visibility-changed", () => { if (labelsEnabled && labelScope === "visible") applyLabels(); });
   onEvent("viewer.onCameraChanged", (event) => {
     camera = event?.data || event;
-    if (labelsEnabled) scheduleLabelRender();
+    if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender();
   });
   onEvent("viewer.onModelStateChanged", () => {
     if (labelsEnabled && labelScope === "visible") applyLabels();
@@ -812,6 +769,7 @@ export function initLabelManager(api, viewer) {
   bindUIControls();
   bindCustomizationControls();
   updateLivePreview();
+  if (document.getElementById("tab-labels").classList.contains("active")) openTab();
 }
 
 function handleIconPicked(event) {
@@ -830,14 +788,13 @@ function handleIconPicked(event) {
 async function selectLabelObject(obj, zoom) {
   const key = objectKey(obj);
   focusedObject = obj;
-  const index = targetIndex.get(key);
-  if (index !== undefined) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
+  locatePreviewObject(key);
   renderPreviewList();
   renderObjectDetails();
-  if (labelsEnabled) scheduleLabelRender(0);
+  if (labelsEnabled && !paused) scheduleLabelRender(0);
   const selector = { modelObjectIds: [{ modelId: obj.modelId, objectRuntimeIds: [obj.id] }] };
   try {
-    await viewerRef.setSelection(selector, "set");
+    await setObjectSelection([key]);
     if (zoom && labelConfig.zoomOnClick) await viewerRef.setCamera(selector);
   } catch (error) {
     updateUIState(activeLabels.size, "Viewer chưa chọn được đối tượng. Hãy thử lại.", targetObjects.length);
@@ -856,6 +813,8 @@ function scheduleLabelRender(delay = 100) {
     rendering = true;
     reconcileLabels().catch((error) => {
       console.warn("[LabelManager] Could not update icons", error);
+      showStopButton(false);
+      showProgressBar(false);
       updateUIState(activeLabels.size, "Viewer chưa cập nhật được nhãn. Bấm Cập nhật để thử lại.", targetObjects.length);
     }).finally(() => {
       rendering = false;
@@ -887,199 +846,282 @@ function sortedTargets(objects) {
     .filter(({ category }) => labelCategory === "all" || labelCategory === category ||
       (labelCategory === "structural" && ["beam", "column", "member"].includes(category)))
     .sort((a, b) => (CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category]) ||
-      a.key.localeCompare(b.key));
-}
-
-async function cacheGeometry(entries, epoch) {
-  const byModel = new Map();
-  for (const entry of entries) {
-    if (geometryCache.has(entry.key)) continue;
-    if (!byModel.has(entry.obj.modelId)) byModel.set(entry.obj.modelId, []);
-    byModel.get(entry.obj.modelId).push(entry);
-  }
-  for (const [modelId, modelEntries] of byModel) {
-    const ids = modelEntries.map(({ obj }) => obj.id);
-    let boxes = new Map();
-    let failed = false;
-    try {
-      const list = await viewerRef.getObjectBoundingBoxes(modelId, ids);
-      boxes = new Map((list || []).map((raw) => [Number(raw.id), extractBoundingBox(raw)]));
-    } catch (error) {
-      console.warn("[LabelManager] Could not determine bounding boxes", modelId, error);
-      failed = true;
-    }
-    if (epoch !== labelEpoch || !labelsEnabled) return;
-    const needPositions = modelEntries.filter(({ obj }) => !boxes.get(obj.id) && !finitePoint(obj.position));
-    let positions = new Map();
-    if (needPositions.length && typeof viewerRef.getObjectPositions === "function") {
-      try {
-        const results = await viewerRef.getObjectPositions(modelId, needPositions.map(({ obj }) => obj.id));
-        positions = new Map((results || []).map((record) => [Number(record.id), finitePoint(record.position)]));
-      } catch (error) {
-        console.warn("[LabelManager] Could not determine fallback positions", modelId, error);
-        failed = true;
-      }
-    }
-    if (epoch !== labelEpoch || !labelsEnabled) return;
-    for (const { obj, key } of modelEntries) {
-      const box = boxes.get(obj.id);
-      const point = finitePoint(obj.position) || positions.get(obj.id);
-      if (box || point) geometryCache.set(key, { box, point });
-      else if (!failed) geometryCache.set(key, null);
-    }
-  }
+      a.obj.modelId.localeCompare(b.obj.modelId) || a.obj.id - b.obj.id);
 }
 
 function getAnchor(entry) {
   const geometry = geometryCache.get(entry.key);
-  if (!geometry) return null;
+  if (!geometry || geometry.status !== "positioned") return null;
   if (!geometry.box) return geometry.point;
   const { min, max } = geometry.box;
   const scale = labelConfig.unitScale === "mm" ? 0.001 : 1;
   const centered = labelConfig.anchorPos === "centroid";
-  const top = centered ? (min.z + max.z) / 2 : max.z;
   return {
     x: ((min.x + max.x) / 2) * scale,
     y: ((min.y + max.y) / 2) * scale,
-    z: top * scale + (centered ? 0 : Number(labelConfig.zOffset)),
+    z: (centered ? (min.z + max.z) / 2 : max.z) * scale + (centered ? 0 : Number(labelConfig.zOffset)),
   };
 }
 
 function priorityEntries() {
-  const selected = getSelectedIds();
   const priority = new Map();
   const focusKey = focusedObject && objectKey(focusedObject);
+  const selected = getSelectedIds();
   if (focusKey && targetIndex.has(focusKey)) priority.set(focusKey, targetObjects[targetIndex.get(focusKey)]);
   for (const key of selected) {
     if (targetIndex.has(key)) priority.set(key, targetObjects[targetIndex.get(key)]);
-  }
-  for (const entry of targetObjects.slice(previewPage * PREVIEW_PAGE_SIZE, (previewPage + 1) * PREVIEW_PAGE_SIZE)) {
-    priority.set(entry.key, entry);
+    if (priority.size >= 48) break;
   }
   return priority;
 }
 
-async function syncIcons(entries, size, epoch) {
-  const requested = new Set(entries.map(({ key }) => key));
-  const removed = [...activeLabels].filter(([key, entry]) => !requested.has(key) || entry.style !== styleRevision);
-  if (removed.length) {
-    await viewerRef.removeIcon(removed.map(([, entry]) => entry.icon));
-    for (const [key, entry] of removed) {
-      activeLabels.delete(key);
-      activeByIconId.delete(entry.icon.id);
-    }
-  }
-  if (epoch !== labelEpoch || !labelsEnabled) return;
+function forgetIcon(entry) {
+  activeLabels.delete(entry.key);
+  activeByIconId.delete(entry.icon.id);
+}
 
-  const added = [];
-  for (const entry of entries) {
-    if (activeLabels.has(entry.key)) continue;
-    const badgeData = getFormattedLabelText(entry.obj, currentLabelField);
-    if (!badgeData.text) continue;
-    const { text, subText } = badgeData;
-    const symbol = FIELD_ICONS[currentLabelField] || "🏷️";
-    const style = styleRevision;
-    const imageKey = JSON.stringify([style, entry.category, text, subText]);
-    if (!badgeCache.has(imageKey)) {
-      if (badgeCache.size >= 96) badgeCache.delete(badgeCache.keys().next().value);
-      const color = labelConfig.colorByCategory ? CATEGORY_COLORS[entry.category] : labelConfig.bgColor;
-      const badge = labelConfig.badgeMode === "pinMarker"
-        ? createPinMarkerCanvas(color, symbol)
-        : createLabelBadgeCanvas(text, symbol, subText, entry.category);
-      badgeCache.set(imageKey, badge.dataUrl);
-    }
-    const icon = { id: nextIconId++, iconPath: badgeCache.get(imageKey), size, position: entry.position };
-    added.push({ ...entry, icon, style });
+async function removeIcons(entries, stillCurrent) {
+  for (let start = 0; start < entries.length && stillCurrent(); start += 96) {
+    const batch = entries.slice(start, start + 96);
+    await viewerRef.removeIcon(batch.map(({ icon }) => icon));
+    batch.forEach(forgetIcon);
+    await yieldFrame();
   }
-  for (let start = 0; start < added.length; start += 8) {
-    if (epoch !== labelEpoch || !labelsEnabled) break;
-    const batch = added.slice(start, start + 8);
-    const icons = batch.map(({ icon }) => icon);
+}
+
+function makeIcon(entry, size, pixels, revision) {
+  const { text, subText } = entry.content;
+  const symbol = FIELD_ICONS[currentLabelField] || "🏷️";
+  const imageKey = JSON.stringify([revision, entry.category, text, subText]);
+  let path = badgeCache.get(imageKey);
+  if (!path) {
+    const color = labelConfig.colorByCategory ? CATEGORY_COLORS[entry.category] : labelConfig.bgColor;
+    path = labelConfig.badgeMode === "pinMarker"
+      ? createPinMarkerCanvas(color, symbol, pixels).dataUrl
+      : createLabelBadgeCanvas(text, symbol, subText, entry.category, pixels).dataUrl;
+    if (badgeCache.size >= 384) badgeCache.delete(badgeCache.keys().next().value);
+    badgeCache.set(imageKey, path);
+  }
+  const icon = { id: nextIconId++, iconPath: path, size, position: entry.position };
+  return { key: entry.key, obj: entry.obj, icon, revision };
+}
+
+async function addIcons(entries, size, pixels, revision, stillCurrent) {
+  async function send(batch) {
+    if (!batch.length || !stillCurrent() || paused) return;
     try {
-      await viewerRef.addIcon(icons);
-    } catch (error) {
-      try {
-        await viewerRef.removeIcon(icons);
-      } catch {
-        // Keep ownership of IDs so a subsequent clear can retry removing them.
-        for (const entry of batch) activeLabels.set(entry.key, entry);
+      await viewerRef.addIcon(batch.map(({ icon }) => icon));
+      for (const entry of batch) {
+        // Viewer removal identifies the icon by ID. The image stays in the bounded sprite cache.
+        entry.icon = { ...entry.icon, iconPath: "" };
+        activeLabels.set(entry.key, entry);
+        activeByIconId.set(entry.icon.id, entry);
       }
-      throw error;
+    } catch {
+      // Some hosts apply a prefix of the batch before rejecting it.
+      try {
+        await viewerRef.removeIcon(batch.map(({ icon }) => icon));
+      } catch {
+        for (const entry of batch) uncertainIcons.set(entry.icon.id, entry.icon);
+        for (const entry of batch) renderFailures.add(entry.key);
+        return;
+      }
+      if (batch.length === 1) {
+        renderFailures.add(batch[0].key);
+        return;
+      }
+      const middle = Math.ceil(batch.length / 2);
+      await send(batch.slice(0, middle));
+      await send(batch.slice(middle));
     }
-    for (const entry of batch) {
-      activeLabels.set(entry.key, entry);
-      activeByIconId.set(entry.icon.id, entry);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 0));
   }
+
+  for (let start = 0; start < entries.length && stillCurrent() && !paused; start += 16) {
+    const batch = entries.slice(start, start + 16)
+      .filter(({ key }) => !activeLabels.has(key) && !renderFailures.has(key))
+      .map((entry) => makeIcon(entry, size, pixels, revision));
+    await send(batch);
+    await yieldFrame();
+  }
+}
+
+function nextEntries() {
+  const batch = [];
+  for (const entry of priorityEntries().values()) {
+    if (!resolved.has(entry.key) && batch.length < 16) batch.push(entry);
+  }
+  const included = new Set(batch.map(({ key }) => key));
+  const limit = labelDisplayMode === "all" ? 80 : 140;
+  while (warmIndex < targetObjects.length && batch.length < limit) {
+    const entry = targetObjects[warmIndex++];
+    if (!resolved.has(entry.key) && !included.has(entry.key)) batch.push(entry);
+  }
+  return batch;
+}
+
+async function resolveEntries(batch, stillCurrent) {
+  const missing = batch.filter(({ key }) => !geometryCache.has(key));
+  if (missing.length) {
+    const data = await resolveLabelGeometry(viewerRef, missing, stillCurrent);
+    if (!stillCurrent()) return [];
+    for (const [key, item] of data) geometryCache.set(key, item);
+  }
+  const toDraw = [];
+  for (const entry of batch) {
+    resolved.add(entry.key);
+    const position = getAnchor(entry);
+    if (!position) {
+      if (geometryCache.get(entry.key)?.status === "unavailable") counts.unavailable++;
+      else counts.noPosition++;
+      continue;
+    }
+    const content = getFormattedLabelText(entry.obj, currentLabelField);
+    if (!content.text) {
+      counts.noField++;
+      continue;
+    }
+    const placed = { ...entry, position, content };
+    if (labelDisplayMode === "adaptive") positioned.set(entry.key, placed);
+    toDraw.push(placed);
+  }
+  return toDraw;
+}
+
+function viewportEstimate() {
+  const screenWidth = window.screen?.availWidth || window.innerWidth + 600;
+  const screenHeight = window.screen?.availHeight || 720;
+  return {
+    width: Math.min(1440, Math.max(360, screenWidth - window.innerWidth - 20)),
+    height: Math.min(900, Math.max(320, screenHeight - 130)),
+  };
 }
 
 async function reconcileLabels() {
   const epoch = labelEpoch;
+  const stillCurrent = () => epoch === labelEpoch;
   if (!labelsEnabled) {
-    await syncIcons([], 0, epoch);
-    updateUIState(0);
+    await clearOwnedIcons(stillCurrent);
+    if (stillCurrent()) updateUIState(0);
     return;
   }
+
   if (targetsDirty) {
     const objects = await readTargetObjects();
-    if (epoch !== labelEpoch || !labelsEnabled) return;
+    if (!stillCurrent()) return;
     targetObjects = sortedTargets(objects);
     targetIndex = new Map(targetObjects.map((entry, index) => [entry.key, index]));
-    if (previewPage * PREVIEW_PAGE_SIZE >= targetObjects.length) previewPage = 0;
+    previewPage = Math.min(previewPage, Math.max(0, Math.ceil(targetObjects.length / PREVIEW_PAGE_SIZE) - 1));
     warmIndex = 0;
+    resolved.clear();
+    positioned.clear();
+    pendingIcons.clear();
+    renderFailures.clear();
+    counts = { noPosition: 0, noField: 0, unavailable: 0 };
     targetsDirty = false;
     renderPreviewList();
-  }
-  if (!camera) {
-    try { camera = await viewerRef.getCamera(); } catch {}
-    if (epoch !== labelEpoch || !labelsEnabled) return;
+    // Keep existing icons while the replacement session resolves the same keys.
+    const revision = getIconStyle();
+    if (uncertainIcons.size) await clearUncertainIcons();
+    if (!stillCurrent()) return;
+    await removeIcons([...activeLabels.values()].filter((entry) =>
+      !targetIndex.has(entry.key) || entry.revision !== revision), stillCurrent);
+    if (!stillCurrent()) return;
   }
 
-  const priority = priorityEntries();
-  const missing = [...priority.values()].filter(({ key }) => !geometryCache.has(key)).slice(0, 100);
-  if (!paused && !missing.length) {
-    while (warmIndex < targetObjects.length && missing.length < 150) {
-      const entry = targetObjects[warmIndex++];
-      if (!geometryCache.has(entry.key)) missing.push(entry);
-    }
-  }
-  if (!paused && missing.length) await cacheGeometry(missing, epoch);
-  if (epoch !== labelEpoch || !labelsEnabled) return;
-
-  const width = Math.min(640, Math.max(320, window.screen.availWidth - window.innerWidth - 100));
-  const height = Math.min(430, Math.max(260, window.screen.availHeight - 180));
-  const project = makeProjector(camera, width, height);
-  function* positionEntries() {
-    function* ordered() {
-      yield* priority.values();
-      for (const entry of targetObjects) {
-        if (!priority.has(entry.key)) yield entry;
-      }
-    }
-    for (const entry of ordered()) {
-      const position = getAnchor(entry);
-      if (position && (labelConfig.fallbackToName || getFormattedLabelText(entry.obj, currentLabelField).text)) {
-        yield { ...entry, position };
+  const revision = getIconStyle();
+  const all = labelDisplayMode === "all";
+  const pixels = getSpritePixels();
+  const size = Math.round((all ? 108 : 146) * labelConfig.scale);
+  if (!paused && resolved.size < targetObjects.length) {
+    const newlyPositioned = await resolveEntries(nextEntries(), stillCurrent);
+    if (!stillCurrent()) return;
+    if (all) {
+      for (const entry of newlyPositioned) {
+        if (!activeLabels.has(entry.key)) pendingIcons.set(entry.key, entry);
       }
     }
   }
+  if (!stillCurrent()) return;
 
-  const size = Math.round(146 * labelConfig.scale);
-  const entries = placeLabels(positionEntries(), project, { width, height, size, limit: labelLimit });
-  await syncIcons(entries, size, epoch);
-  if (epoch !== labelEpoch || !labelsEnabled) return;
+  let missingProjection = false;
+  if (all) {
+    if (!paused && pendingIcons.size) {
+      const batch = [...pendingIcons.values()].slice(0, 80);
+      await addIcons(batch, size, pixels, revision, stillCurrent);
+      if (!stillCurrent()) return;
+      for (const { key } of batch) {
+        if (activeLabels.has(key) || renderFailures.has(key)) pendingIcons.delete(key);
+      }
+    }
+  } else if (!paused) {
+    if (!camera && typeof viewerRef.getCamera === "function") {
+      try { camera = await viewerRef.getCamera(); } catch {}
+      if (!stillCurrent()) return;
+    }
+    const { width, height } = viewportEstimate();
+    const project = makeProjector(camera, width, height);
+    missingProjection = !project;
+    const priority = priorityEntries();
+    function* candidates() {
+      for (const key of priority.keys()) if (positioned.has(key)) yield positioned.get(key);
+      for (const entry of positioned.values()) if (!priority.has(entry.key)) yield entry;
+    }
+    const layout = placeLabels(candidates(), project, { width, height, size, limit: project ? labelLimit : Math.min(labelLimit, 16) });
+    const desired = new Set(layout.map(({ key }) => key));
+    await removeIcons([...activeLabels.values()].filter(({ key }) => !desired.has(key)), stillCurrent);
+    if (!stillCurrent()) return;
+    await addIcons(layout, size, pixels, revision, stillCurrent);
+    if (!stillCurrent()) return;
+  }
 
-  const available = targetObjects.reduce((count, { key }) => count + Number(Boolean(geometryCache.get(key))), 0);
-  const warming = !paused && warmIndex < targetObjects.length && Boolean(project);
-  const reason = targetObjects.length === 0 ? "Không có đối tượng trong phạm vi này."
-    : !project && entries.length ? "Viewer chưa cung cấp góc camera đầy đủ. Đang hiện một nhãn ưu tiên."
-    : paused ? "Đã dừng tải thêm vị trí."
-    : warming ? "Đang đọc vị trí 3D…" : null;
-  updateUIState(activeLabels.size, reason, targetObjects.length, available);
-  showStopButton(warming);
-  showProgressBar(warming, targetObjects.length ? (warmIndex / targetObjects.length) * 100 : 0);
-  if (warming) scheduleLabelRender(160);
+  const warming = resolved.size < targetObjects.length || (all && pendingIcons.size > 0);
+  const message = !targetObjects.length ? "Không có đối tượng trong phạm vi này."
+    : paused ? "Đã tạm dừng."
+    : warming ? "Đang xử lý vị trí và gắn nhãn…"
+    : missingProjection && positioned.size ? "Chưa đủ dữ liệu camera. Đang hiện một tập nhãn ưu tiên."
+    : all ? "Đã xử lý toàn bộ phạm vi nhãn."
+    : "Đang hiện nhãn theo góc nhìn.";
+  updateUIState(activeLabels.size, message, targetObjects.length);
+  showStopButton(warming && !paused);
+  showProgressBar(warming && !paused, targetObjects.length ? resolved.size / targetObjects.length * 100 : 0);
+  if (warming && !paused) scheduleLabelRender(all ? 10 : 80);
+}
+
+const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function getSpritePixels() {
+  if (labelDisplayMode !== "all") return 512;
+  return targetObjects.length > 2500 ? 160 : 256;
+}
+
+function getIconStyle() {
+  return JSON.stringify([styleRevision, labelDisplayMode, getSpritePixels(), geometryVersion]);
+}
+
+async function clearUncertainIcons() {
+  const icons = [...uncertainIcons.values()];
+  for (let start = 0; start < icons.length; start += 96) {
+    const chunk = icons.slice(start, start + 96);
+    await viewerRef.removeIcon(chunk);
+    for (const { id } of chunk) uncertainIcons.delete(id);
+    await yieldFrame();
+  }
+}
+
+async function clearOwnedIcons(stillCurrent) {
+  await clearUncertainIcons();
+  if (stillCurrent()) await removeIcons([...activeLabels.values()], stillCurrent);
+}
+
+function encodeSprite(canvas, pixels = 512) {
+  if (pixels === canvas.width) return canvas.toDataURL("image/png");
+  const reduced = compactCanvas ||= document.createElement("canvas");
+  if (reduced.width !== pixels) reduced.width = pixels;
+  if (reduced.height !== pixels) reduced.height = pixels;
+  const ctx = reduced.getContext("2d");
+  ctx.clearRect(0, 0, pixels, pixels);
+  ctx.drawImage(canvas, 0, 0, pixels, pixels);
+  return reduced.toDataURL("image/png");
 }
 
 function showProgressBar(show, percent = 0) {
@@ -1102,8 +1144,15 @@ function showProgressBar(show, percent = 0) {
 function showStopButton(show) {
   const stopBtn = document.getElementById("btn-stop-labels");
   const showBtn = document.getElementById("btn-show-labels");
+  const toggleBtn = document.getElementById("btn-toggle-labels");
+  const refreshBtn = document.getElementById("btn-refresh-labels");
   if (stopBtn) stopBtn.style.display = show ? "inline-flex" : "none";
-  if (showBtn) showBtn.style.display = show ? "none" : "inline-flex";
+  if (showBtn) {
+    showBtn.style.display = !labelsEnabled || paused ? "inline-flex" : "none";
+    showBtn.textContent = paused ? "Tiếp tục" : "Hiện nhãn";
+  }
+  if (toggleBtn) toggleBtn.hidden = !labelsEnabled;
+  if (refreshBtn) refreshBtn.hidden = !labelsEnabled;
 }
 
 /**
@@ -1118,10 +1167,15 @@ export function stopLabelLoading() {
 
 export async function clearLabels() {
   labelsEnabled = false;
+  paused = false;
   labelEpoch++;
   clearTimeout(autoApplyTimeout);
   targetObjects = [];
   targetIndex.clear();
+  resolved.clear();
+  positioned.clear();
+  pendingIcons.clear();
+  renderFailures.clear();
   focusedObject = null;
   renderObjectDetails();
   renderPreviewList();
@@ -1131,10 +1185,8 @@ export async function clearLabels() {
 }
 
 export async function resetModelView() {
-  await clearLabels();
   if (!viewerRef) return;
   try {
-    await viewerRef.setObjectState(undefined, { visible: "reset", color: "reset" });
     await viewerRef.setCamera("reset");
   } catch (error) {
     console.warn("[LabelManager] Could not reset view", error);
@@ -1148,10 +1200,12 @@ export async function toggleLabels() {
 
 export async function applyLabels() {
   if (!viewerRef) return;
+  autoOpened = true;
   labelsEnabled = true;
   paused = false;
   targetsDirty = true;
   labelEpoch++;
+  showStopButton(true);
   const style = JSON.stringify([currentLabelField, labelConfig]);
   if (style !== styleRevision) {
     styleRevision = style;
@@ -1375,7 +1429,7 @@ function updateLivePreview() {
   }
 
   if (sampleText) {
-    if (labelConfig.badgeMode === "card2Line") {
+    if (labelConfig.badgeMode !== "pinMarker") {
       sampleText.innerHTML = `<span style="font-weight:bold;">${escapeHtml(sampleMain)}</span><br><span style="font-size:0.8em;opacity:0.85;">${escapeHtml(sampleSub)}</span>`;
     } else {
       sampleText.textContent = sampleMain;
@@ -1414,6 +1468,7 @@ function bindCustomizationControls() {
   if (accordionHeader && accordionBody) {
     accordionHeader.addEventListener("click", () => {
       const isExpanded = accordionBody.classList.toggle("open");
+      accordionHeader.setAttribute("aria-expanded", String(isExpanded));
       if (accordionIcon) {
         accordionIcon.textContent = isExpanded ? "▲" : "▼";
       }
@@ -1685,19 +1740,20 @@ function bindUIControls() {
   // Nút Hiện Labels
   const showBtn = document.getElementById("btn-show-labels");
   if (showBtn) {
-    showBtn.addEventListener("click", () => applyLabels());
+    showBtn.addEventListener("click", () => {
+      if (labelsEnabled && paused) {
+        paused = false;
+        scheduleLabelRender(0);
+      } else {
+        applyLabels();
+      }
+    });
   }
 
   // Nút Dừng Tải
   const stopBtn = document.getElementById("btn-stop-labels");
   if (stopBtn) {
     stopBtn.addEventListener("click", () => stopLabelLoading());
-  }
-
-  // Nút Xóa Labels
-  const clearBtn = document.getElementById("btn-clear-labels");
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => clearLabels());
   }
 
   // Nút Ẩn/Hiện Labels
@@ -1709,7 +1765,11 @@ function bindUIControls() {
   // Nút Refresh
   const refreshBtn = document.getElementById("btn-refresh-labels");
   if (refreshBtn) {
-    refreshBtn.addEventListener("click", () => applyLabels());
+    refreshBtn.addEventListener("click", () => {
+      geometryCache.clear();
+      geometryVersion++;
+      applyLabels();
+    });
   }
 
   // Nút Khôi phục 3D Model (Reset Model)
@@ -1752,7 +1812,14 @@ function bindUIControls() {
     });
   }
 
-  // Dropdown giới hạn số lượng labels
+  const displayMode = document.getElementById("label-display-mode");
+  displayMode.addEventListener("change", () => {
+    labelDisplayMode = displayMode.value;
+    document.getElementById("label-density-control").hidden = labelDisplayMode === "all";
+    if (labelsEnabled) applyLabels();
+  });
+
+  // Giới hạn chỉ dùng ở chế độ Gọn theo góc nhìn.
   const limitSelect = document.getElementById("label-limit-select");
   if (limitSelect) {
     limitSelect.addEventListener("change", (e) => {
@@ -1768,24 +1835,45 @@ function bindUIControls() {
  * Cập nhật thanh trạng thái giao diện
  */
 
-function updateUIState(count = 0, message = null, total = 0, positioned = 0) {
+function updateUIState(count = 0, message = null, total = 0) {
   document.getElementById("label-status-text").textContent = message ||
     (labelsEnabled ? count + " nhãn trên 3D" : "Nhãn 3D đang tắt");
   document.getElementById("label-status-icon").textContent = labelsEnabled ? "●" : "○";
   document.getElementById("label-stats-row").style.display = labelsEnabled ? "" : "none";
+  const format = (value) => value.toLocaleString("vi-VN");
   document.getElementById("label-count-display").textContent =
-    count + " nhãn · " + positioned.toLocaleString("vi-VN") + " có vị trí / " + total.toLocaleString("vi-VN") + " đối tượng";
-  document.getElementById("label-field-display").textContent =
-    document.getElementById("label-field-select").selectedOptions[0]?.textContent || "";
+    format(count) + " nhãn 3D · " + format(resolved.size) + " / " + format(total) + " đã kiểm tra";
+  const notes = [];
+  if (counts.noPosition) notes.push(format(counts.noPosition) + " chưa có vị trí 3D");
+  if (counts.noField) notes.push(format(counts.noField) + " thiếu nội dung nhãn");
+  if (counts.unavailable) notes.push(format(counts.unavailable) + " chưa đọc được từ Viewer");
+  if (renderFailures.size) notes.push(format(renderFailures.size) + " Viewer chưa gắn được");
+  const coverage = document.getElementById("label-coverage-note");
+  coverage.textContent = labelsEnabled ? notes.join(" · ") : "";
+  coverage.hidden = !coverage.textContent;
   document.getElementById("label-guide").style.display = labelsEnabled ? "none" : "";
   document.getElementById("label-preview-container").style.display = labelsEnabled ? "" : "none";
 }
 
+function matchingPreviewObjects() {
+  if (!previewQuery) return targetObjects;
+  return targetObjects.filter(({ obj }) =>
+    [obj.name, obj.modelName, obj.ifcClass, obj.assemblyPos, obj.partPos, obj.id]
+      .join(" ").toLocaleLowerCase("vi").includes(previewQuery));
+}
+
+function locatePreviewObject(key) {
+  const index = previewQuery ? matchingPreviewObjects().findIndex((entry) => entry.key === key) : targetIndex.get(key);
+  if (index >= 0) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
+}
+
 function renderPreviewList() {
   const list = document.getElementById("label-preview-list");
-  document.getElementById("label-preview-count").textContent = targetObjects.length.toLocaleString("vi-VN");
+  const matches = matchingPreviewObjects();
+  previewPage = Math.min(previewPage, Math.max(0, Math.ceil(matches.length / PREVIEW_PAGE_SIZE) - 1));
+  document.getElementById("label-preview-count").textContent = matches.length.toLocaleString("vi-VN");
   const start = previewPage * PREVIEW_PAGE_SIZE;
-  const rows = targetObjects.slice(start, start + PREVIEW_PAGE_SIZE);
+  const rows = matches.slice(start, start + PREVIEW_PAGE_SIZE);
   list.replaceChildren();
   for (const { obj, key } of rows) {
     const row = document.createElement("button");
@@ -1802,9 +1890,9 @@ function renderPreviewList() {
     list.append(row);
   }
   document.getElementById("label-prev-page").disabled = previewPage === 0;
-  document.getElementById("label-next-page").disabled = start + rows.length >= targetObjects.length;
+  document.getElementById("label-next-page").disabled = start + rows.length >= matches.length;
   document.getElementById("label-page-number").textContent =
-    rows.length ? (start + 1) + "–" + (start + rows.length) + " / " + targetObjects.length : "0";
+    rows.length ? (start + 1) + "–" + (start + rows.length) + " / " + matches.length : "0";
 }
 
 function changePreviewPage(change) {

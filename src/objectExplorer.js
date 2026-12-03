@@ -189,13 +189,7 @@ export function initObjectExplorer(api, viewer) {
   });
   document.getElementById("select-filter-results").addEventListener("click", () => {
     applyObjectFilters();
-    pushSelectionState();
-    selectedIds = new Set(filteredObjects.map(objectKey));
-    selectionFromPanel = true;
-    updateSummary();
-    renderTree();
-    notifySelectionChanged();
-    syncSelectionToViewer();
+    setObjectSelection(filteredObjects.map(objectKey));
   });
   
   const groupBySelect = document.getElementById("group-by-select");
@@ -205,7 +199,7 @@ export function initObjectExplorer(api, viewer) {
   
   const isolateBtn = document.getElementById("btn-isolate");
   if (isolateBtn) {
-    isolateBtn.addEventListener("click", toggleIsolate);
+    isolateBtn.addEventListener("click", toggleObjectIsolation);
   }
   
   const resetBtn = document.getElementById("btn-reset");
@@ -248,6 +242,16 @@ export function getSelectedIds() {
 }
 export function getSelectedObjects() {
   return [...selectedIds].map((key) => catalogById.get(key)).filter(Boolean);
+}
+
+export function setObjectSelection(keys) {
+  pushSelectionState();
+  selectedIds = new Set([...keys].filter((key) => catalogById.has(key)));
+  selectionFromPanel = true;
+  updateSummary();
+  renderTree();
+  notifySelectionChanged();
+  return syncSelectionToViewer();
 }
 export function getSavedAssemblyContainers() {
   return savedAssemblyContainers;
@@ -3550,85 +3554,56 @@ function syncSelectionToViewer() {
   return selectionSyncQueue;
 }
 
-async function toggleIsolate() {
-  const btn = document.getElementById("btn-isolate");
-
-  if (isolateActive) {
-    // Reset: show all objects again
-    try {
-      await viewerRef.setObjectState(undefined, { visible: "reset" });
-      await viewerRef.setObjectState(undefined, { color: "reset" });
-      isolateActive = false;
-      btn.classList.remove("active");
-      console.log("[ObjectExplorer] Isolation reset");
-    } catch (e) {
-      console.warn("[ObjectExplorer] Reset state failed:", e);
-      try {
-        await viewerRef.reset();
-        isolateActive = false;
-        btn.classList.remove("active");
-      } catch (e2) {
-        console.error("[ObjectExplorer] Full reset also failed:", e2);
-      }
-    }
-    return;
-  }
-
-  const modelMap = buildModelMap();
-  const totalIds = Object.values(modelMap).reduce((sum, ids) => sum + ids.length, 0);
-  if (!totalIds) return;
-
-  const modelEntities = Object.entries(modelMap).map(([modelId, ids]) => ({
-    modelId,
-    entityIds: ids,
-  }));
-
-  console.log(`[ObjectExplorer] Attempting isolate: ${selectedIds.size} selected → ${totalIds} total entities across ${modelEntities.length} model(s)`);
-
-  try {
-    // Primary: isolateEntities uses IModelEntities[] with { modelId, entityIds }
-    await viewerRef.isolateEntities(modelEntities);
-    isolateActive = true;
-    btn.classList.add("active");
-    console.log(`[ObjectExplorer] ✓ Isolated successfully: ${totalIds} entities`);
-  } catch (e) {
-    console.warn("[ObjectExplorer] isolateEntities failed, trying fallback 1 (setObjectState):", e);
-
-    // Fallback 1: hide all, then show selected using objectRuntimeIds
-    try {
-      await viewerRef.setObjectState(undefined, { visible: false });
-      await viewerRef.setObjectState(
-        {
-          modelObjectIds: Object.entries(modelMap).map(([modelId, ids]) => ({
-            modelId,
-            objectRuntimeIds: ids,
-          })),
-        },
-        { visible: true },
-      );
-      isolateActive = true;
-      btn.classList.add("active");
-      console.log(`[ObjectExplorer] ✓ Fallback 1 isolate succeeded: ${totalIds} entities`);
-    } catch (e2) {
-      console.warn("[ObjectExplorer] Fallback 1 failed, trying fallback 2 (entityIds):", e2);
-
-      // Fallback 2: try using entityIds format for setObjectState
-      try {
-        await viewerRef.setObjectState(undefined, { visible: false });
-        await viewerRef.setObjectState(
-          { modelObjectIds: modelEntities },
-          { visible: true },
-        );
-        isolateActive = true;
-        btn.classList.add("active");
-        console.log(`[ObjectExplorer] ✓ Fallback 2 isolate succeeded: ${totalIds} entities`);
-      } catch (e3) {
-        console.error("[ObjectExplorer] All isolate methods failed:", e3);
-      }
-    }
+let isolationPending = false;
+function updateIsolationControls() {
+  for (const id of ["btn-isolate", "btn-container-isolate"]) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.textContent = isolateActive ? "Hiện lại toàn bộ" : "Chỉ hiện đã chọn";
+    button.setAttribute("aria-pressed", String(isolateActive));
+    button.disabled = isolationPending || (!isolateActive && !selectedIds.size);
   }
 }
 
+export async function toggleObjectIsolation() {
+  if (isolationPending || (!isolateActive && !selectedIds.size)) return;
+  isolationPending = true;
+  updateIsolationControls();
+  try {
+    if (isolateActive) {
+      await viewerRef.setObjectState(undefined, { visible: "reset" });
+      isolateActive = false;
+    } else {
+      const modelObjectIds = Object.entries(buildModelMap()).map(([modelId, ids]) => ({
+        modelId, objectRuntimeIds: ids,
+      }));
+      try {
+        await viewerRef.isolateEntities(modelObjectIds.map(({ modelId, objectRuntimeIds }) => ({
+          modelId, entityIds: objectRuntimeIds,
+        })));
+      } catch {
+        await viewerRef.setObjectState(undefined, { visible: false });
+        try {
+          await viewerRef.setObjectState({ modelObjectIds }, { visible: true });
+        } catch (error) {
+          await viewerRef.setObjectState(undefined, { visible: "reset" });
+          throw error;
+        }
+      }
+      isolateActive = true;
+    }
+    window.dispatchEvent(new CustomEvent("objects-visibility-changed"));
+  } catch (error) {
+    console.warn("[ObjectExplorer] Could not update object visibility", error);
+    const message = "Viewer chưa cập nhật được hiển thị. Hãy thử lại.";
+    document.getElementById("object-scan-status").textContent = message;
+    const statsStatus = document.getElementById("stats-quantity-status");
+    if (statsStatus) statsStatus.textContent = message;
+  } finally {
+    isolationPending = false;
+    updateIsolationControls();
+  }
+}
 
 // ── IFC Class Badge Mapping ──
 // Returns a short emoji+label badge for recognized IFC element types
@@ -3948,8 +3923,7 @@ async function resetAll() {
   lastClickedSubgroupEl = null;
   lastClickedSub2groupEl = null;
 
-  const btnIsolate = document.getElementById("btn-isolate");
-  if (btnIsolate) btnIsolate.classList.remove("active");
+  updateIsolationControls();
 
   try {
     // Clear selection
@@ -3988,6 +3962,7 @@ function buildModelMap() {
 }
 
 function updateSummary() {
+  updateIsolationControls();
   // Format functions — same as steelStatistics.js
   const fmtVol = (v) => v.toFixed(6) + " m³";
   const fmtArea = (a) => a.toFixed(4) + " m²";
@@ -3999,7 +3974,7 @@ function updateSummary() {
 
   // Display total objects count (simple)
   document.getElementById("total-objects-count").textContent =
-    `${filteredObjects.length} objects`;
+    `${filteredObjects.length.toLocaleString("vi-VN")} đối tượng`;
 
   document.getElementById("selected-objects-count").textContent =
     `${selectedIds.size} đã chọn`;
