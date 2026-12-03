@@ -11,8 +11,11 @@ import {
 } from "./objectExplorer.js";
 import { objectKey } from "./objectCatalog.js";
 import { buildStatistics, QUANTITIES } from "./statisticsData.js";
+import { renderComponentLabel } from "./componentLabel.js";
+import { setCommandText } from "./panelIcons.js";
 
 const SCROLL_BATCH = 48;
+const BULK_OPEN_ROWS = 8;
 const byId = (id) => document.getElementById(id);
 const integer = new Intl.NumberFormat("vi-VN");
 const format = new Map(QUANTITIES.map(({ digits }) => [
@@ -73,6 +76,12 @@ export function initSteelStatistics() {
   }
   byId("btn-export-scope").addEventListener("click", exportExcel);
   byId("btn-container-isolate").addEventListener("click", toggleObjectIsolation);
+  byId("btn-stats-select").addEventListener("click", () => {
+    const { rows } = getStatistics();
+    if (rows.length) setObjectSelection(rows.map(objectKey));
+  });
+  byId("btn-stats-expand-all").addEventListener("click", () => setAllGroupsExpanded(true));
+  byId("btn-stats-collapse-all").addEventListener("click", () => setAllGroupsExpanded(false));
   byId("stats-table-body").addEventListener("click", handleTableClick);
   byId("stats-table-body").addEventListener("change", handleTableSelection);
 }
@@ -106,6 +115,10 @@ function updateStatistics() {
     metricLine(totals, "Gross", gross, digits) + metricLine(totals, "Net", net, digits) + '</div>').join("") : "";
   byId("stats-scope-caption").textContent = byId("stats-filter-scope").selectedOptions[0]?.textContent || "";
   byId("stats-group-count").textContent = integer.format(groups.length) + " nhóm";
+  const select = byId("btn-stats-select");
+  select.disabled = !rows.length;
+  setCommandText(select, rows.length ? "Chọn " + integer.format(rows.length) : "Chọn kết quả");
+  select.setAttribute("aria-label", "Chọn " + integer.format(rows.length) + " cấu kiện trong kết quả thống kê");
   byId("stats-quantity-status").textContent = missing
     ? integer.format(missing) + " đối tượng chưa có số liệu định lượng."
     : "";
@@ -154,13 +167,12 @@ function memberRows(group, index, start, end) {
   let html = "";
   for (let i = start; i < Math.min(end, group.rows.length); i++) {
     const row = group.rows[i];
-    const name = escapeHtml(row.name || "Đối tượng #" + row.id);
-    const detail = escapeHtml([row.isAssemblyContainer ? "Bản ghi Assembly" : row.ifcClass, row.modelName].filter(Boolean).join(" · "));
+    const name = row.name || "Cấu kiện #" + row.id;
     const key = escapeHtml(objectKey(row));
     html += '<tr role="row" class="stat-member" data-group-index="' + index + '" data-member-index="' + i + '"><th scope="row" role="rowheader">' +
-      '<div class="stat-name-controls"><input type="checkbox" class="stat-checkbox" aria-label="Chọn ' + name + '">' +
-      '<button class="stat-name stat-inspect-button" type="button" data-inspect-key="' + key + '" data-inspect-anchor="' + key + '">' +
-      '<strong>' + name + '</strong>' + (detail ? '<small>' + detail + '</small>' : "") + '</button></div></th>' +
+      '<div class="stat-name-controls"><input type="checkbox" class="stat-checkbox" aria-label="Chọn ' + escapeHtml(name) + '">' +
+      '<button class="component-button stat-inspect-button" type="button" data-inspect-key="' + key + '" data-inspect-anchor="' + key + '">' +
+      renderComponentLabel(row, name, { marker: false }) + '</button></div></th>' +
       countCell(1) + metricCells(row) + '</tr>';
   }
   return html;
@@ -183,8 +195,22 @@ function renderTable() {
   byId("stats-table-body").innerHTML = groups.slice(0, shown).map(groupHtml).join("") +
     (shown < groups.length ? scrollMarker('data-scroll-groups data-next-index="' + shown + '"') : "");
   updateSelectionControls();
+  byId("btn-stats-expand-all").disabled = groups.every((group) => opened.get(group.key));
+  byId("btn-stats-collapse-all").disabled = !groups.some((group) => opened.get(group.key));
   observeScrollMarkers();
   window.dispatchEvent(new Event("panel-list-rendered"));
+}
+
+function setAllGroupsExpanded(expanded) {
+  if (!result) return;
+  if (expanded) {
+    for (const group of result.groups) {
+      if (!opened.get(group.key)) {
+        opened.set(group.key, observer ? Math.min(BULK_OPEN_ROWS, group.rows.length) : group.rows.length);
+      }
+    }
+  } else opened.clear();
+  renderTable();
 }
 
 function loadScrolledRows(entries) {

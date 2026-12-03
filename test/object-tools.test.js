@@ -4,6 +4,7 @@ import XLSX from "xlsx-js-style";
 import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey, rawFieldKey, readField } from "../src/objectCatalog.js";
 import { makeProjector, placeLabels } from "../src/labelLayout.js";
 import { exportToExcel } from "../src/excelExport.js";
+import { renderComponentLabel } from "../src/componentLabel.js";
 
 const raw = (name, properties) => ({ name, properties: Object.entries(properties).map(([name, value]) => ({ name, value })) });
 const tekla = {
@@ -16,6 +17,18 @@ const revit = {
 };
 const unknown = { modelId: "revit", id: 8, name: "Object #8", metadataStatus: "Chưa có" };
 const objects = [tekla, revit, unknown];
+
+test("gives identically named IFC beams distinct visible IDs", () => {
+  const beam = { ifcClass: "IFCBEAM", id: 17, modelName: "Steel & Structures.ifc" };
+  const first = renderComponentLabel(beam, "THÉP I:BF11-400X372X6X14:6270477");
+  const second = renderComponentLabel(beam, "THÉP I:BF11-400X372X6X14:6270899", { marker: false });
+  assert.match(first, />THÉP I:BF11-400X372X6X14<\/span>/);
+  assert.match(first, /title="ID 6270477">#6270477<\/span>/);
+  assert.match(second, /title="ID 6270899">#6270899<\/span>/);
+  assert.match(first, /title="IFCBEAM">Dầm<\/span>/);
+  assert.match(first, /Steel &amp; Structures\.ifc/);
+  assert.match(renderComponentLabel(beam, "Dầm"), /title="ID 17">#17<\/span>/);
+});
 
 test("joins exact assembly and qualified filters and retains objects without metadata", () => {
   const status = rawFieldKey("Tekla Controls", "Status");

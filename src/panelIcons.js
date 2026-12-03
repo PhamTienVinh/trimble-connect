@@ -4,7 +4,6 @@ const paths = {
   tag: '<path d="M20 13 13 20a2 2 0 0 1-2.8 0L3 12.8V4h8.8l8.2 8a1 1 0 0 1 0 1Z"/><circle cx="7.5" cy="8" r="1"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
   filter: '<path d="M4 5h16l-6 7v6l-4 2v-8z"/>',
-  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
@@ -21,6 +20,8 @@ const paths = {
   unfold: '<path d="m8 8 4-4 4 4m-8 8 4 4 4-4M5 12h14"/>',
   refresh: '<path d="M20 9a8 8 0 1 0 .2 5M20 4v5h-5"/>',
   undo: '<path d="m8 6-5 5 5 5m-5-5h12a5 5 0 0 1 5 5v2"/>',
+  beam: '<path d="M4 6h16v3h-6v6h6v3H4v-3h6V9H4z"/>',
+  column: '<rect x="8" y="5" width="8" height="14" rx="1"/><path d="M5 5h14M5 19h14M12 6v12"/>',
 };
 
 export function icon(name) {
@@ -35,23 +36,4 @@ export function setCommandText(button, text) {
 
 export function initPanelChrome() {
   for (const slot of document.querySelectorAll("[data-icon]")) slot.innerHTML = icon(slot.dataset.icon);
-  for (const menu of document.querySelectorAll(".command-menu")) {
-    const summary = menu.querySelector("summary");
-    menu.addEventListener("click", (event) => {
-      if (event.target.closest("button")) {
-        menu.open = false;
-        summary.focus();
-      }
-    });
-    document.addEventListener("pointerdown", (event) => {
-      if (menu.open && !menu.contains(event.target)) menu.open = false;
-    });
-    menu.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && menu.open) {
-        event.stopPropagation();
-        menu.open = false;
-        summary.focus();
-      }
-    });
-  }
 }

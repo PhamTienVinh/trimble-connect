@@ -1,5 +1,29 @@
 # Thiết kế lại trải nghiệm DDC Statistics
 
+## Checklist cải tiến 2.1.0
+
+### Phiên 1 · Thao tác trực tiếp
+
+- [x] Đưa các lệnh chọn, cô lập, bỏ chọn, mở nhóm, thu nhóm, quét lại và đặt lại ra hai thanh thao tác giống nhau trong Đối tượng và Thống kê. Ở Nhãn 3D, hiện riêng nút cập nhật và khôi phục góc nhìn.
+- [x] Cho phép thanh nút xuống dòng ở panel hẹp. Dùng màu nhấn cho thao tác chọn, giữ tên và icon ở mọi chiều rộng. Nút tạm thời chưa dùng được vẫn có vị trí cố định.
+- [x] Đối chiếu phạm vi của **Chọn** trong Thống kê với số dòng hiện tại, gồm nhóm và thành viên chưa vẽ. Khi mở tất cả nhóm, nạp thêm thành viên theo cuộn.
+
+### Phiên 2 · Dòng cấu kiện
+
+- [x] Tách tên, mã cuối, loại và model. Dành vùng riêng cho ID để phân biệt các dầm cùng tiết diện. Hiện tên đầy đủ qua tiêu đề hoặc khung thuộc tính.
+- [x] Dùng cùng cấu trúc dòng trong Đối tượng, Thống kê và danh sách Nhãn 3D. Tách checkbox để chọn với nút tên để xem thuộc tính. Giữ cuộn liên tục và phân biệt lựa chọn với cấu kiện đang xem.
+- [x] Kiểm tra bố cục trong trình duyệt tại 320, 360, 603, 709, 730 và 840 px. Kiểm thử hai dầm cùng tên, ID gần giống nhau và giá trị thiếu.
+
+### Phiên 3 · Kiểm thử và phát hành
+
+- [x] Chạy kiểm thử tự động và kiểm tra lệnh trực tiếp trong Viewer giả lập. Đối chiếu thao tác chọn, cô lập, khôi phục và cuộn qua danh sách 3.136 cấu kiện.
+- [ ] Nghiệm thu trên dự án thật. Đối chiếu ID trong danh sách với Viewer, thử luồng lọc rồi chọn và đo độ mượt khi mở các nhóm lớn.
+
+### Phiên tiếp theo · Giảm thời gian đọc danh sách
+
+- [ ] Thử hai mật độ dòng **Gọn** và **Chi tiết**. So số thanh nhìn thấy cùng lúc ở panel 600 px, giữ ID dễ đọc ở cả hai chế độ.
+- [ ] Thử ghim một thuộc tính phụ như tiết diện, vật liệu hoặc khối lượng. Kiểm tra khả năng nhận ra các thanh trùng tên và giữ chiều cao dòng ổn định.
+
 ## Bản 2.0.0
 
 - [x] Thay hệ giao diện cho Đối tượng, Thống kê, Nhãn 3D và khung thuộc tính. Dùng chung một stylesheet và bộ nút, viền focus, trạng thái hover và nhấn. Hiện phiên bản ngay trên thanh tiêu đề.

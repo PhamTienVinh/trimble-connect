@@ -13,7 +13,8 @@ import { buildFieldCatalog, normalizeSearchText, objectKey, readField } from "./
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
-import { icon, setCommandText } from "./panelIcons.js";
+import { setCommandText } from "./panelIcons.js";
+import { renderComponentLabel } from "./componentLabel.js";
 
 
 let viewerRef = null;
@@ -1162,7 +1163,7 @@ function showStopButton(show) {
     setCommandText(showBtn, paused ? "Tiếp tục" : "Hiện nhãn");
   }
   if (toggleBtn) toggleBtn.hidden = !labelsEnabled;
-  if (refreshBtn) refreshBtn.hidden = !labelsEnabled;
+  if (refreshBtn) refreshBtn.disabled = !labelsEnabled;
 }
 
 /**
@@ -1893,15 +1894,13 @@ function renderPreviewList() {
   const focusedKey = focusedObject && objectKey(focusedObject);
   document.getElementById("label-preview-count").textContent = matches.length.toLocaleString("vi-VN");
   list.innerHTML = renderScrollBlocks(matches, ({ obj, key }) => {
-    const title = obj.name || obj.smartName;
+    const title = obj.name || obj.smartName || "Cấu kiện #" + obj.id;
     const { text } = getFormattedLabelText(obj, currentLabelField);
-    const subtitle = [obj.modelName, obj.ifcClass, text !== title && text, "#" + obj.id].filter(Boolean).join(" · ");
+    const detail = text && text !== title ? [obj.modelName, text].filter(Boolean).join(" · ") : "";
     const active = key === focusedKey;
-    return '<button type="button" class="label-preview-item' + (active ? ' active-selected' : '') +
+    return '<button type="button" class="label-preview-item component-button' + (active ? ' active-selected' : '') +
       '" data-label-index="' + targetIndex.get(key) + '" data-inspect-anchor="' + escapeHtml(key) + '" aria-pressed="' + active + '">' +
-      '<span class="label-row-mark">' + icon("tag") + '</span><span class="label-row-lines">' +
-      '<strong title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</strong>' +
-      '<span title="' + escapeHtml(subtitle) + '">' + escapeHtml(subtitle) + '</span></span>' + icon("chevron") + '</button>';
+      renderComponentLabel(obj, title, { detail }) + '</button>';
   });
   if (!matches.length && previewQuery) {
     list.innerHTML = '<p class="label-preview-empty">Không tìm thấy đối tượng khớp.</p>';

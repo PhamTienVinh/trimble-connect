@@ -11,8 +11,8 @@
   <meta http-equiv="Expires" content="0" />
   <title>DDC Statistics</title>
   <meta name="description" content="Trimble Connect Extension - DDC Statistics" />
-  <script type="module" crossorigin src="./assets/index-BCnG-xzQ.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DeQDxUYz.css">
+  <script type="module" crossorigin src="./assets/index-BAtyKvvg.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-ux1b4mRP.css">
 </head>
 
 <body>
@@ -49,22 +49,15 @@
     <div id="workspace-panels">
     <!-- Objects Tab -->
     <div id="tab-objects" class="tab-content active" role="tabpanel" aria-labelledby="tab-objects-btn">
-      <div class="view-heading">
-        <h2>Khám phá mô hình</h2>
-        <div class="action-bar" id="objects-action-bar">
-          <button type="button" id="select-filter-results" class="action-btn button-primary" disabled><span data-icon="select" aria-hidden="true"></span><span class="button-label-text">Chọn kết quả</span></button>
-          <button id="btn-isolate" class="action-btn button-isolate" type="button" aria-label="Chỉ hiện đã chọn" aria-pressed="false" hidden disabled><span data-icon="eye" aria-hidden="true"></span><span class="button-label-text">Chỉ hiện đã chọn</span><span class="button-label-short" aria-hidden="true">Cô lập</span></button>
-          <details class="command-menu">
-            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thao tác</span></summary>
-            <div class="command-options">
-              <button id="btn-clear-selection" type="button" disabled><span data-icon="close" aria-hidden="true"></span>Bỏ chọn</button>
-              <button id="btn-collapse-all" type="button"><span data-icon="fold" aria-hidden="true"></span>Thu gọn nhóm</button>
-              <button id="btn-expand-all" type="button"><span data-icon="unfold" aria-hidden="true"></span>Mở rộng nhóm</button>
-              <button id="btn-refresh" type="button"><span data-icon="refresh" aria-hidden="true"></span>Quét lại mô hình</button>
-              <button id="btn-reset" type="button"><span data-icon="undo" aria-hidden="true"></span>Đặt lại vùng chọn và hiển thị</button>
-            </div>
-          </details>
-        </div>
+      <div class="view-heading"><h2>Khám phá mô hình</h2></div>
+      <div class="action-bar command-strip" id="objects-action-bar" role="group" aria-label="Thao tác cấu kiện">
+        <button id="select-filter-results" class="action-btn button-primary" type="button" disabled><span data-icon="select" aria-hidden="true"></span><span class="button-label-text">Chọn kết quả</span></button>
+        <button id="btn-isolate" class="action-btn button-isolate" type="button" aria-label="Chỉ hiện đã chọn" aria-pressed="false" disabled><span data-icon="eye" aria-hidden="true"></span><span class="button-label-text">Cô lập</span></button>
+        <button id="btn-clear-selection" class="action-btn" type="button" disabled><span data-icon="close" aria-hidden="true"></span>Bỏ chọn</button>
+        <button id="btn-expand-all" class="action-btn" type="button" title="Mở tất cả nhóm"><span data-icon="unfold" aria-hidden="true"></span>Mở nhóm</button>
+        <button id="btn-collapse-all" class="action-btn" type="button" title="Thu gọn tất cả nhóm"><span data-icon="fold" aria-hidden="true"></span>Thu nhóm</button>
+        <button id="btn-refresh" class="action-btn" type="button"><span data-icon="refresh" aria-hidden="true"></span><span class="button-label-text">Quét lại</span></button>
+        <button id="btn-reset" class="action-btn button-reset" type="button" title="Đặt lại vùng chọn và hiển thị"><span data-icon="undo" aria-hidden="true"></span>Đặt lại</button>
       </div>
       <div class="toolbar-surface">
         <!-- Search & Controls -->
@@ -148,6 +141,15 @@
         <h2>Bảng định lượng</h2>
         <button id="btn-export-scope" class="action-btn button-export" type="button" disabled><span data-icon="download" aria-hidden="true"></span><span class="button-label-text">Xuất Excel</span></button>
       </div>
+      <div class="action-bar command-strip" id="stats-action-bar" role="group" aria-label="Thao tác thống kê">
+        <button id="btn-stats-select" class="action-btn button-primary" type="button" disabled><span data-icon="select" aria-hidden="true"></span><span class="button-label-text">Chọn kết quả</span></button>
+        <button id="btn-container-isolate" class="action-btn button-isolate" type="button" aria-label="Chỉ hiện đã chọn" aria-pressed="false" disabled><span data-icon="eye" aria-hidden="true"></span><span class="button-label-text">Cô lập</span></button>
+        <button id="btn-stats-clear-selection" class="action-btn" type="button" disabled><span data-icon="close" aria-hidden="true"></span>Bỏ chọn</button>
+        <button id="btn-stats-expand-all" class="action-btn" type="button" title="Mở tất cả nhóm"><span data-icon="unfold" aria-hidden="true"></span>Mở nhóm</button>
+        <button id="btn-stats-collapse-all" class="action-btn" type="button" title="Thu gọn tất cả nhóm"><span data-icon="fold" aria-hidden="true"></span>Thu nhóm</button>
+        <button id="btn-stats-refresh" class="action-btn" type="button"><span data-icon="refresh" aria-hidden="true"></span><span class="button-label-text">Quét lại</span></button>
+        <button id="btn-stats-reset" class="action-btn button-reset" type="button" title="Đặt lại vùng chọn và hiển thị"><span data-icon="undo" aria-hidden="true"></span>Đặt lại</button>
+      </div>
       <div class="statistics-toolbar">
         <div class="statistics-field">
           <label for="stats-filter-scope">Phạm vi</label>
@@ -198,7 +200,6 @@
             <button type="button" data-mode="gross" aria-pressed="false">Gross</button>
             <button type="button" data-mode="net" aria-pressed="false">Net</button>
           </div>
-          <button type="button" class="action-btn button-isolate" id="btn-container-isolate" aria-pressed="false" disabled>Chỉ hiện đã chọn</button>
         </div>
 
         <div id="stats-table-container" class="statistics-table-scroll" tabindex="0" aria-label="Danh sách thống kê">
@@ -226,18 +227,13 @@
     <div id="tab-labels" class="tab-content" role="tabpanel" aria-labelledby="tab-labels-btn">
       <div class="view-heading">
         <h2>Nhãn trên mô hình</h2>
-        <div class="action-bar" id="labels-action-bar">
-          <button id="btn-show-labels" class="action-btn button-label" type="button"><span data-icon="tag" aria-hidden="true"></span><span class="button-label-text">Hiện nhãn</span></button>
-          <button id="btn-stop-labels" class="action-btn button-isolate" type="button" style="display:none;"><span data-icon="pause" aria-hidden="true"></span>Tạm dừng</button>
-          <button id="btn-toggle-labels" class="action-btn button-label-secondary" type="button" hidden><span data-icon="eye-off" aria-hidden="true"></span>Ẩn nhãn</button>
-          <details class="command-menu">
-            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thao tác</span></summary>
-            <div class="command-options">
-              <button id="btn-refresh-labels" type="button" title="Đọc lại vị trí và cập nhật nhãn" hidden><span data-icon="refresh" aria-hidden="true"></span>Cập nhật nhãn</button>
-              <button id="btn-reset-3d-model" type="button"><span data-icon="undo" aria-hidden="true"></span>Khôi phục góc nhìn</button>
-            </div>
-          </details>
-        </div>
+      </div>
+      <div class="action-bar command-strip" role="group" aria-label="Thao tác nhãn 3D">
+        <button id="btn-show-labels" class="action-btn button-label" type="button"><span data-icon="tag" aria-hidden="true"></span><span class="button-label-text">Hiện nhãn</span></button>
+        <button id="btn-stop-labels" class="action-btn button-isolate" type="button" style="display:none;"><span data-icon="pause" aria-hidden="true"></span>Tạm dừng</button>
+        <button id="btn-toggle-labels" class="action-btn button-label-secondary" type="button" hidden><span data-icon="eye-off" aria-hidden="true"></span>Ẩn nhãn</button>
+        <button id="btn-refresh-labels" class="action-btn" type="button" title="Đọc lại vị trí và cập nhật nhãn" disabled><span data-icon="refresh" aria-hidden="true"></span>Cập nhật nhãn</button>
+        <button id="btn-reset-3d-model" class="action-btn" type="button"><span data-icon="undo" aria-hidden="true"></span>Khôi phục góc nhìn</button>
       </div>
       <div class="toolbar-surface">
         <!-- Label Controls -->

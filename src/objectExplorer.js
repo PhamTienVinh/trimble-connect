@@ -9,6 +9,7 @@ import { onEvent } from "./main.js";
 import { buildFieldCatalog, filterObjects, mergePropertySets, normalizeSearchText, objectKey } from "./objectCatalog.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
 import { icon, setCommandText } from "./panelIcons.js";
+import { renderComponentLabel } from "./componentLabel.js";
 
 // ── State ──
 let apiRef = null;
@@ -176,7 +177,11 @@ export function initObjectExplorer(api, viewer) {
   document.getElementById("filter-field-search").addEventListener("input", () => {
     for (const row of document.querySelectorAll(".object-filter-row")) refreshFilterFields(row);
   });
-  document.getElementById("btn-clear-selection").addEventListener("click", () => setObjectSelection([]));
+  for (const prefix of ["btn-", "btn-stats-"]) {
+    document.getElementById(prefix + "clear-selection").addEventListener("click", () => setObjectSelection([]));
+    document.getElementById(prefix + "reset").addEventListener("click", resetAll);
+    document.getElementById(prefix + "refresh").addEventListener("click", scanObjects);
+  }
   document.getElementById("select-filter-results").addEventListener("click", () => {
     applyObjectFilters();
     setObjectSelection(filteredObjects.map(objectKey));
@@ -191,18 +196,6 @@ export function initObjectExplorer(api, viewer) {
   if (isolateBtn) {
     isolateBtn.addEventListener("click", toggleObjectIsolation);
   }
-  
-  const resetBtn = document.getElementById("btn-reset");
-  if (resetBtn) {
-    resetBtn.addEventListener("click", resetAll);
-  }
-  
-  const refreshBtn = document.getElementById("btn-refresh");
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", scanObjects);
-  }
-  
-
   
   const collapseBtn = document.getElementById("btn-collapse-all");
   if (collapseBtn) {
@@ -353,14 +346,26 @@ export function getAssemblyContainers() {
 // ── Object Scanning ──
 export function scanObjects() {
   if (!scanInProgress) {
+    setScanButtons(true);
     scanInProgress = (async () => {
       do {
         scanAgain = false;
         await scanCurrentModels();
       } while (scanAgain);
-    })().finally(() => { scanInProgress = null; });
+    })().finally(() => {
+      scanInProgress = null;
+      setScanButtons(false);
+    });
   }
   return scanInProgress;
+}
+
+function setScanButtons(scanning) {
+  for (const id of ["btn-refresh", "btn-stats-refresh"]) {
+    const button = document.getElementById(id);
+    button.disabled = scanning;
+    setCommandText(button, scanning ? "Đang quét…" : "Quét lại");
+  }
 }
 
 async function scanCurrentModels() {
@@ -2740,22 +2745,12 @@ function renderTreeItemHtml(obj) {
   const uid = objectKey(obj);
   const isSelected = selectedIds.has(uid);
   const fullName = getObjectDisplayName(obj);
-  const nameWithId = fullName.match(/^(.+):([0-9]{4,})$/);
-  const name = nameWithId ? nameWithId[1] : fullName;
-  const mark = obj.partPos || obj.revitMark || obj.assemblyPos;
-  const metadata = [...new Set([nameWithId && "#" + nameWithId[2], mark, obj.ifcClass, obj.modelName].filter(Boolean))].join(" · ");
-  const source = obj.sourceApp === "Tekla" || obj.sourceApp === "Revit" ? obj.sourceApp : "";
   return `<div class="tree-item${isSelected ? " selected" : ""}" data-uid="${escHtml(uid)}"
     data-model-id="${escHtml(obj.modelId)}" data-object-id="${obj.id}">
     <input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(fullName)}" ${isSelected ? "checked" : ""}>
-    <button type="button" class="tree-inspect-button" data-inspect-key="${escHtml(uid)}" data-inspect-anchor="${escHtml(uid)}">
-      <span class="tree-item-mark">${icon(obj.isAssemblyContainer ? "layers" : "box")}</span>
-      <span class="tree-item-lines">
-      <span class="tree-item-name" title="${escHtml(fullName)}">${escHtml(name)}</span>
-      ${metadata ? `<span class="tree-item-meta" title="${escHtml(metadata)}">${escHtml(metadata)}</span>` : ""}
-      </span>
+    <button type="button" class="tree-inspect-button component-button" data-inspect-key="${escHtml(uid)}" data-inspect-anchor="${escHtml(uid)}">
+      ${renderComponentLabel(obj, fullName)}
     </button>
-    ${source ? `<span class="tree-item-badge source-${source.toLowerCase()}">${source}</span>` : ""}
   </div>`;
 }
 
@@ -3045,6 +3040,12 @@ function refreshGroupCheckbox(state) {
   state.checkbox.indeterminate = state.selected > 0 && state.selected < state.total;
 }
 
+function updateTreeGroupControls() {
+  const groups = [...treeGroupStates.keys()].filter((group) => !group.classList.contains("tree-group-leaf"));
+  document.getElementById("btn-expand-all").disabled = !groups.some((group) => group.classList.contains("collapsed"));
+  document.getElementById("btn-collapse-all").disabled = !groups.some((group) => !group.classList.contains("collapsed"));
+}
+
 function indexTree(container) {
   treeElements.clear();
   treeGroupStates.clear();
@@ -3067,6 +3068,7 @@ function indexTree(container) {
     }
   }
   for (const state of treeGroupStates.values()) refreshGroupCheckbox(state);
+  updateTreeGroupControls();
 }
 
 function refreshTreeSelection(previous) {
@@ -3102,6 +3104,7 @@ function handleTreeClick(event) {
     if (!expanded) {
       for (const child of group.querySelectorAll(TREE_GROUPS)) setTreeGroupExpanded(child, false);
     }
+    updateTreeGroupControls();
     window.dispatchEvent(new Event("panel-list-rendered"));
     return;
   }
@@ -3137,12 +3140,14 @@ function handleTreeClick(event) {
 
 function collapseAll() {
   for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, false);
+  updateTreeGroupControls();
   document.getElementById("object-tree").scrollTop = 0;
   window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function expandAll() {
   for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, true);
+  updateTreeGroupControls();
   window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
@@ -3215,18 +3220,18 @@ function syncSelectionToViewer() {
 
 let isolationPending = false;
 function updateIsolationControls() {
-  document.getElementById("btn-clear-selection").disabled = !selectedIds.size;
+  for (const prefix of ["btn-", "btn-stats-"]) {
+    document.getElementById(prefix + "clear-selection").disabled = !selectedIds.size;
+    document.getElementById(prefix + "reset").disabled = isolationPending;
+  }
   for (const id of ["btn-isolate", "btn-container-isolate"]) {
     const button = document.getElementById(id);
     if (!button) continue;
     const label = isolateActive ? "Hiện lại toàn bộ" : "Chỉ hiện đã chọn";
-    setCommandText(button, label);
+    setCommandText(button, isolateActive ? "Hiện tất cả" : "Cô lập");
     button.setAttribute("aria-label", label);
-    const short = button.querySelector(".button-label-short");
-    if (short) short.textContent = isolateActive ? "Hiện tất cả" : "Cô lập";
     button.setAttribute("aria-pressed", String(isolateActive));
     button.disabled = isolationPending || (!isolateActive && !selectedIds.size);
-    button.hidden = !isolateActive && !selectedIds.size;
   }
 }
 
@@ -3259,15 +3264,18 @@ export async function toggleObjectIsolation() {
     }
     window.dispatchEvent(new CustomEvent("objects-visibility-changed"));
   } catch (error) {
-    console.warn("[ObjectExplorer] Could not update object visibility", error);
-    const message = "Viewer chưa cập nhật được hiển thị. Hãy thử lại.";
-    document.getElementById("object-scan-status").textContent = message;
-    const statsStatus = document.getElementById("stats-quantity-status");
-    if (statsStatus) statsStatus.textContent = message;
+    reportVisibilityError(error);
   } finally {
     isolationPending = false;
     updateIsolationControls();
   }
+}
+
+function reportVisibilityError(error) {
+  console.warn("[ObjectExplorer] Could not update object visibility", error);
+  const message = "Viewer chưa cập nhật được hiển thị. Hãy thử lại.";
+  document.getElementById("object-scan-status").textContent = message;
+  document.getElementById("stats-quantity-status").textContent = message;
 }
 
 function getObjectDisplayName(obj) {
@@ -3393,6 +3401,7 @@ function handleViewerSelectionChanged(data) {
       for (let group = parentTreeGroup(row); group; group = parentTreeGroup(group)) {
         setTreeGroupExpanded(group, true);
       }
+      updateTreeGroupControls();
       row.scrollIntoView({ block: "nearest" });
     }
     notifySelectionChanged("viewer");
@@ -3403,33 +3412,21 @@ function handleViewerSelectionChanged(data) {
 
 // ── Reset ──
 async function resetAll() {
-  selectedIds.clear();
-  isolateActive = false;
+  if (isolationPending) return;
+  isolationPending = true;
   treeAnchors.clear();
-
   updateIsolationControls();
-
   try {
-    // Clear selection
-    await syncSelectionToViewer();
-  } catch (e) {
-    /* ignore */
+    await setObjectSelection([]);
+    await viewerRef.setObjectState(undefined, { visible: "reset", color: "reset" });
+    isolateActive = false;
+    window.dispatchEvent(new CustomEvent("objects-visibility-changed"));
+  } catch (error) {
+    reportVisibilityError(error);
+  } finally {
+    isolationPending = false;
+    updateIsolationControls();
   }
-
-  try {
-    // Reset object states (visibility, color)
-    await viewerRef.setObjectState(undefined, {
-      visible: "reset",
-      color: "reset",
-    });
-  } catch (e) {
-    /* ignore */
-  }
-
-  updateSummary();
-  notifySelectionChanged();
-  renderTree();
-  console.log("[ObjectExplorer] Reset complete");
 }
 
 // ── Helpers ──
