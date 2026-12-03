@@ -7,6 +7,7 @@
 
 import { onEvent } from "./main.js";
 import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey } from "./objectCatalog.js";
+import { renderScrollBlocks } from "./scrollBlocks.js";
 
 // ── State ──
 let apiRef = null;
@@ -19,8 +20,8 @@ let scanInProgress = null;
 let scanAgain = false;
 let incompleteModels = new Set();
 let filterGroups = buildFieldCatalog([]);
-let treePage = 0;
-const TREE_PAGE_SIZE = 240;
+let filterCatalog = null;
+let filterSignature = null;
 let selectedIds = new Set(); // Set of "modelId:objectId"
 // Assembly hierarchy maps (built during scan)
 let assemblyMembershipMap = new Map(); // "modelId:objectId" -> "modelId:assemblyParentId"
@@ -30,20 +31,11 @@ let savedAssemblyContainers = []; // Full IfcElementAssembly objects saved befor
 let loadedModelNames = []; // Model file names for Excel export
 let isolateActive = false;
 let searchTimeout = null;
-let lastClickedItem = null; // for Shift+click range selection
-let lastClickAction = "select"; // "select" or "deselect" — for Shift range
-let lastClickedGroupEl = null; // for Shift+click range selection on group headers
-let lastGroupClickAction = "select"; // "select" or "deselect" — for group Shift range
-let lastClickedSubgroupEl = null; // for Shift+click range selection on subgroup headers
-let lastSubgroupClickAction = "select"; // "select" or "deselect" — for subgroup Shift range
-let lastClickedSub2groupEl = null; // for Shift+click range selection on sub2group headers
-let lastSub2groupClickAction = "select"; // "select" or "deselect" — for sub2group Shift range
 let selectionSyncQueue = Promise.resolve();
 let selectionSyncVersion = 0;
 let isSyncingFromViewer = false; // flag to prevent re-entry during sync
 let lastViewerSelectionKey = ""; // dedup key for polling
 let selectionFromPanel = false; // true when selection originates from panel click
-let shouldScrollToTop = false; // flag to scroll to top after renderTree()
 
 // ── Undo/Redo State ──
 let selectionHistory = []; // Stack of Set snapshots (serialized as arrays)
@@ -172,16 +164,10 @@ export function initObjectExplorer(api, viewer) {
   if (searchClearBtn) {
     searchClearBtn.addEventListener("click", clearSearch);
   }
-  document.getElementById("objects-prev-page").addEventListener("click", () => {
-    treePage--;
-    shouldScrollToTop = true;
-    renderTree();
-  });
-  document.getElementById("objects-next-page").addEventListener("click", () => {
-    treePage++;
-    shouldScrollToTop = true;
-    renderTree();
-  });
+  const tree = document.getElementById("object-tree");
+  tree.addEventListener("click", handleTreeClick);
+  tree.addEventListener("pointerover", showTreeItemTooltip);
+  tree.addEventListener("focusin", showTreeItemTooltip);
   document.getElementById("add-object-filter").addEventListener("click", () => addFilterRow());
   document.getElementById("clear-object-filters").addEventListener("click", () => {
     document.getElementById("object-filter-rows").replaceChildren();
@@ -246,10 +232,11 @@ export function getSelectedObjects() {
 
 export function setObjectSelection(keys) {
   pushSelectionState();
+  const previous = selectedIds;
   selectedIds = new Set([...keys].filter((key) => catalogById.has(key)));
   selectionFromPanel = true;
+  refreshTreeSelection(previous);
   updateSummary();
-  renderTree();
   notifySelectionChanged();
   return syncSelectionToViewer();
 }
@@ -2497,8 +2484,11 @@ function applyObjectFilters() {
     if (!select.value || (!value && operator !== "exists" && operator !== "missing")) return [];
     return [{ field: select.value, operator, value, numeric: select.selectedOptions[0]?.dataset.numeric === "true" }];
   });
+  const signature = JSON.stringify([query, filters]);
+  if (filterCatalog === catalogObjects && filterSignature === signature) return;
+  filterCatalog = catalogObjects;
+  filterSignature = signature;
   filteredObjects = filterObjects(catalogObjects, query, filters);
-  treePage = 0;
   document.getElementById("select-filter-results").disabled = filteredObjects.length === 0;
   updateSummary();
   renderTree();
@@ -2709,10 +2699,9 @@ function renderTreeItemHtml(obj, groupBy) {
   const uid = `${obj.modelId}:${obj.id}`;
   const isSelected = selectedIds.has(uid);
   const displayLabel = getObjectDisplayName(obj);
-  const tooltip = buildTooltip(obj);
   let html = `<div class="tree-item${isSelected ? " selected" : ""}" data-uid="${escHtml(uid)}" data-model-id="${escHtml(obj.modelId)}" data-object-id="${obj.id}">`;
-  html += `<input type="checkbox" class="tree-item-checkbox" ${isSelected ? "checked" : ""} />`;
-  html += `<span class="tree-item-name" title="${escHtml(tooltip)}">${escHtml(displayLabel)}</span>`;
+  html += `<input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(displayLabel)}" ${isSelected ? "checked" : ""} />`;
+  html += `<span class="tree-item-name">${escHtml(displayLabel)}</span>`;
 
   // IFC Class badge
   const ifcClassBadge = getIfcClassBadge(obj.ifcClass);
@@ -2720,9 +2709,8 @@ function renderTreeItemHtml(obj, groupBy) {
     html += `<span class="tree-item-badge ifc-class" title="${escHtml(obj.ifcClass)}">${ifcClassBadge}</span>`;
   }
 
-  // Tekla Structures badge
-  if (obj.isTekla) {
-    html += `<span class="tree-item-badge tekla" title="Vẽ bằng Tekla Structures">🏗️</span>`;
+  if (obj.sourceApp === "Tekla" || obj.sourceApp === "Revit") {
+    html += `<span class="tree-item-badge source-${obj.sourceApp.toLowerCase()}">${obj.sourceApp}</span>`;
   }
 
   // Assembly badges — show which container this child belongs to
@@ -2736,7 +2724,7 @@ function renderTreeItemHtml(obj, groupBy) {
 
   // Show parent container info when available
   const containerInfo = getAssemblyContainerForObject(obj);
-  if (containerInfo && groupBy !== "assemblyPos" && groupBy !== "assemblyPosCode") {
+  if (containerInfo && (containerInfo.assemblyPos || containerInfo.assemblyName) !== obj.assemblyPos && groupBy !== "assemblyPos" && groupBy !== "assemblyPosCode") {
     // Show container relationship badge
     const containerLabel = containerInfo.assemblyPos || containerInfo.assemblyName || `Container ${containerInfo.id}`;
     html += `<span class="tree-item-badge asm-container" title="Parent Container: ${escHtml(containerLabel)}">🔗 ${escHtml(containerLabel.substring(0, 15))}</span>`;
@@ -2751,24 +2739,6 @@ function renderTreeItemHtml(obj, groupBy) {
   html += `</div>`;
   return html;
 }
-
-// ── Cascade Toggle: collapse/expand with inner levels ──
-// When collapsing: also collapse all inner sub-levels
-// When expanding: only expand the clicked level (inner levels stay as-is)
-window._cascadeToggle = function(el, containerClass) {
-  const container = el.closest('.' + containerClass);
-  if (!container) return;
-  
-  const wasCollapsed = container.classList.contains('collapsed');
-  container.classList.toggle('collapsed');
-  
-  // If we just collapsed (wasCollapsed=false → now collapsed=true),
-  // also collapse all inner sub-levels
-  if (!wasCollapsed) {
-    container.querySelectorAll('.tree-subgroup').forEach(g => g.classList.add('collapsed'));
-    container.querySelectorAll('.tree-sub2group').forEach(g => g.classList.add('collapsed'));
-  }
-};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Render Assembly Container Tree ──
@@ -2831,20 +2801,18 @@ function renderAssemblyContainerTree(groupBy, objects) {
     html += `<div class="tree-group" data-group="${escHtml(containerKey)}">`;
     html += `<div class="tree-group-header" title="${escHtml(tooltip)}">`;
     html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn tất cả children" />`;
-    html += `<span class="tree-toggle" onclick="_cascadeToggle(this,'tree-group')">▼</span>`;
-    html += `<span class="tree-group-name" onclick="_cascadeToggle(this,'tree-group')">📦 ${escHtml(displayName)}${escHtml(assemblyNameLabel)}${escHtml(posCodeLabel)}</span>`;
-    html += `<span class="tree-group-count" onclick="_cascadeToggle(this,'tree-group')">${children.length} children</span>`;
+    html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
+    html += `<span class="tree-group-name">📦 ${escHtml(displayName)}${escHtml(assemblyNameLabel)}${escHtml(posCodeLabel)}</span>`;
+    html += `<span class="tree-group-count">${children.length.toLocaleString("vi-VN")}</span>`;
     if (containerWeight > 0) {
-      html += `<span class="tree-group-weight" onclick="_cascadeToggle(this,'tree-group')" title="Khối lượng Assembly Container">⚖️ ${fmtW(containerWeight)}</span>`;
+      html += `<span class="tree-group-weight" title="Khối lượng Assembly Container">⚖️ ${fmtW(containerWeight)}</span>`;
     }
     html += `</div>`;
 
     // Container stats row (volume + area)
     html += `<div class="tree-items">`;
     // Children
-    for (const obj of children) {
-      html += renderTreeItemHtml(obj, groupBy);
-    }
+    html += renderScrollBlocks(children, (obj) => renderTreeItemHtml(obj, groupBy));
 
     html += `</div></div>`;
   }
@@ -2856,10 +2824,10 @@ function renderAssemblyContainerTree(groupBy, objects) {
     html += `<div class="tree-group" data-group="__orphans__">
       <div class="tree-group-header">
         <input type="checkbox" class="tree-group-checkbox" aria-label="Chọn đối tượng không thuộc Assembly" ${allChecked ? "checked" : ""} />
-        <span class="tree-toggle" onclick="_cascadeToggle(this,'tree-group')">▼</span>
-        <span class="tree-group-name" onclick="_cascadeToggle(this,'tree-group')">Ngoài Assembly</span>
+        <button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>
+        <span class="tree-group-name">Ngoài Assembly</span>
         <span class="tree-group-count">${orphans.length}</span>
-      </div><div class="tree-items">${orphans.map((obj) => renderTreeItemHtml(obj, groupBy)).join("")}</div></div>`;
+      </div><div class="tree-items">${renderScrollBlocks(orphans, (obj) => renderTreeItemHtml(obj, groupBy))}</div></div>`;
   }
   return html;
 }
@@ -2869,15 +2837,12 @@ function renderTree() {
   const container = document.getElementById("object-tree");
   const groupBy = document.getElementById("group-by-select").value;
 
-  const offset = treePage * TREE_PAGE_SIZE;
-  const treeObjects = filteredObjects.slice(offset, offset + TREE_PAGE_SIZE);
-  document.getElementById("objects-prev-page").disabled = treePage === 0;
-  document.getElementById("objects-next-page").disabled = offset + treeObjects.length >= filteredObjects.length;
-  document.getElementById("objects-page-number").textContent = treeObjects.length
-    ? (offset + 1) + "–" + (offset + treeObjects.length) + " / " + filteredObjects.length
-    : "0";
-  if (treeObjects.length === 0) {
+  const treeObjects = filteredObjects;
+  container.scrollTop = 0;
+  if (!treeObjects.length) {
     container.innerHTML = `<div class="placeholder"><p>${catalogObjects.length ? "Không có đối tượng khớp bộ lọc" : "Đang chờ mô hình 3D"}</p></div>`;
+    document.getElementById("groups-count").textContent = "0 nhóm";
+    indexTree(container);
     return;
   }
 
@@ -2946,10 +2911,10 @@ function renderTree() {
       html += `<div class="tree-group" data-group="${escHtml(groupKey)}">`;
       html += `<div class="tree-group-header">`;
       html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn nhóm" />`;
-      html += `<span class="tree-toggle" onclick="_cascadeToggle(this,'tree-group')">▼</span>`;
-      html += `<span class="tree-group-name" onclick="_cascadeToggle(this,'tree-group')">${groupIcon} ${escHtml(groupKey)}</span>`;
-      html += `<span class="tree-group-count" onclick="_cascadeToggle(this,'tree-group')">${allGroupItems.length}</span>`;
-      html += `<span class="tree-group-weight" onclick="_cascadeToggle(this,'tree-group')" title="Tổng khối lượng nhóm">⚖️ ${weightLabel}</span>`;
+      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
+      html += `<span class="tree-group-name">${groupIcon} ${escHtml(groupKey)}</span>`;
+      html += `<span class="tree-group-count">${allGroupItems.length}</span>`;
+      html += `<span class="tree-group-weight" title="Tổng khối lượng nhóm">⚖️ ${weightLabel}</span>`;
       html += `</div>`;
       html += `<div class="tree-items">`;
 
@@ -2972,30 +2937,26 @@ function renderTree() {
         html += `<div class="tree-subgroup" data-subgroup="${escHtml(containerKey)}">`;
         html += `<div class="tree-subgroup-header">`;
         html += `<input type="checkbox" class="tree-subgroup-checkbox" ${containerAllChecked ? "checked" : ""} ${!containerAllChecked && containerSomeChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn container" />`;
-        html += `<span class="tree-subgroup-toggle" onclick="_cascadeToggle(this,'tree-subgroup')">▼</span>`;
-        html += `<span class="tree-subgroup-name" onclick="_cascadeToggle(this,'tree-subgroup')">📦 ${escHtml(containerName)}</span>`;
-        html += `<span class="tree-subgroup-count" onclick="_cascadeToggle(this,'tree-subgroup')">${children.length}</span>`;
+        html += `<button type="button" class="tree-subgroup-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
+        html += `<span class="tree-subgroup-name">📦 ${escHtml(containerName)}</span>`;
+        html += `<span class="tree-subgroup-count">${children.length}</span>`;
         // Show assembly weight from container if available
         if (containerEntry.info && containerEntry.info.assemblyWeight > 0) {
           const cw = containerEntry.info.assemblyWeight;
           const cwLabel = cw >= 1000 ? (cw / 1000).toFixed(2) + " tấn" : cw.toFixed(2) + " kg";
-          html += `<span class="tree-group-weight" onclick="_cascadeToggle(this,'tree-subgroup')" title="Khối lượng assembly (WEIGHT_NET)">⚖️ ${cwLabel}</span>`;
+          html += `<span class="tree-group-weight" title="Khối lượng assembly (WEIGHT_NET)">⚖️ ${cwLabel}</span>`;
         }
         html += `</div>`;
         html += `<div class="tree-subitems">`;
 
         // Level 3: Children
-        for (const obj of children) {
-          html += renderTreeItemHtml(obj, groupBy);
-        }
+        html += renderScrollBlocks(children, (obj) => renderTreeItemHtml(obj, groupBy));
 
         html += `</div></div>`; // close tree-subitems + tree-subgroup
       }
 
       // Render direct children (not in any IfcElementAssembly container)
-      for (const obj of group.orphans) {
-        html += renderTreeItemHtml(obj, groupBy);
-      }
+      html += renderScrollBlocks(group.orphans, (obj) => renderTreeItemHtml(obj, groupBy));
 
       html += `</div></div>`; // close tree-items + tree-group
     }
@@ -3019,15 +2980,13 @@ function renderTree() {
       html += `<div class="tree-group" data-group="${escHtml(key)}">`;
       html += `<div class="tree-group-header">`;
       html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn nhóm" />`;
-      html += `<span class="tree-toggle" onclick="this.closest('.tree-group').classList.toggle('collapsed')">▼</span>`;
-      html += `<span class="tree-group-name" onclick="this.closest('.tree-group').classList.toggle('collapsed')">${escHtml(key)}</span>`;
-      html += `<span class="tree-group-count" onclick="this.closest('.tree-group').classList.toggle('collapsed')">${items.length}</span>`;
+      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
+      html += `<span class="tree-group-name">${escHtml(key)}</span>`;
+      html += `<span class="tree-group-count">${items.length}</span>`;
       html += `</div>`;
       html += `<div class="tree-items">`;
 
-      for (const obj of items) {
-        html += renderTreeItemHtml(obj, groupBy);
-      }
+      html += renderScrollBlocks(items, (obj) => renderTreeItemHtml(obj, groupBy));
 
       html += `</div></div>`;
     }
@@ -3035,456 +2994,136 @@ function renderTree() {
 
   container.innerHTML = html;
 
-  // Count groups for display
+  indexTree(container);
   const groupCount = container.querySelectorAll(".tree-group").length;
-  const subGroupCount = container.querySelectorAll(".tree-subgroup").length;
-  const sub2GroupCount = container.querySelectorAll(".tree-sub2group").length;
-  const totalGroups = groupCount + (subGroupCount > 0 ? subGroupCount : 0) + (sub2GroupCount > 0 ? sub2GroupCount : 0);
-  document.getElementById("groups-count").textContent = `${groupCount} nhóm${subGroupCount > 0 ? ` (${subGroupCount} sub` + (sub2GroupCount > 0 ? `, ${sub2GroupCount} pos` : "") + `)` : ""}`;
+  document.getElementById("groups-count").textContent = `${groupCount.toLocaleString("vi-VN")} nhóm`;
+}
 
-  // Set indeterminate state for ALL level checkboxes (can't set via HTML attribute)
-  container.querySelectorAll('[data-indeterminate="true"]').forEach((cb) => {
-    cb.indeterminate = true;
-  });
+const TREE_GROUP_SELECTORS = [".tree-group", ".tree-subgroup", ".tree-sub2group"];
+const TREE_GROUPS = TREE_GROUP_SELECTORS.join(", ");
+const TREE_GROUP_CHECKBOXES = ".tree-group-checkbox, .tree-subgroup-checkbox, .tree-sub2group-checkbox";
+const treeElements = new Map();
+const treeGroupStates = new Map();
+const treeAnchors = new Map();
 
-  // Bind group checkbox events (select/deselect all items in group) with Shift+click support
-  const allGroups = Array.from(container.querySelectorAll(".tree-group"));
-  allGroups.forEach((groupEl) => {
-    const groupCb = groupEl.querySelector(".tree-group-checkbox");
-    if (!groupCb) return;
+function parentTreeGroup(element) {
+  return element.parentElement?.closest(TREE_GROUPS);
+}
 
-    // Use click instead of change to access shiftKey
-    groupCb.addEventListener("click", (e) => {
-      const treeContainer = document.getElementById("object-tree");
-      const savedScroll = treeContainer.scrollTop;
+function setTreeGroupExpanded(group, expanded) {
+  group.classList.toggle("collapsed", !expanded);
+  group.firstElementChild?.querySelector("[data-tree-disclosure]")?.setAttribute("aria-expanded", String(expanded));
+}
 
-      pushSelectionState(); // Save state for undo
-      const doSelect = groupCb.checked;
+function refreshGroupCheckbox(state) {
+  if (!state.checkbox) return;
+  state.checkbox.checked = state.total > 0 && state.selected === state.total;
+  state.checkbox.indeterminate = state.selected > 0 && state.selected < state.total;
+}
 
-      if (e.shiftKey && lastClickedGroupEl !== null) {
-        // Shift+click: apply same action (select or deselect) to range of groups
-        const lastGroupIndex = allGroups.indexOf(lastClickedGroupEl);
-        const currentGroupIndex = allGroups.indexOf(groupEl);
-        if (lastGroupIndex >= 0 && currentGroupIndex >= 0) {
-          const start = Math.min(lastGroupIndex, currentGroupIndex);
-          const end = Math.max(lastGroupIndex, currentGroupIndex);
-          const shiftDoSelect = lastGroupClickAction === "select";
-
-          // Override the checkbox state to match the range action
-          groupCb.checked = shiftDoSelect;
-
-          for (let gi = start; gi <= end; gi++) {
-            const g = allGroups[gi];
-            const gCb = g.querySelector(".tree-group-checkbox");
-            const gItems = g.querySelectorAll(".tree-item");
-            if (gCb) {
-              gCb.checked = shiftDoSelect;
-              gCb.indeterminate = false;
-            }
-            gItems.forEach((item) => {
-              const uid = item.dataset.uid;
-              if (shiftDoSelect) {
-                selectedIds.add(uid);
-                item.classList.add("selected");
-                item.querySelector(".tree-item-checkbox").checked = true;
-              } else {
-                selectedIds.delete(uid);
-                item.classList.remove("selected");
-                item.querySelector(".tree-item-checkbox").checked = false;
-              }
-            });
-          }
-
-          selectionFromPanel = true;
-          updateSummary();
-          notifySelectionChanged();
-          applyHighlightColors();
-          syncSelectionToViewer();
-          treeContainer.scrollTop = savedScroll;
-          return;
-        }
-      }
-
-      // Normal click: select/deselect all items in this group
-      const items = groupEl.querySelectorAll(".tree-item");
-      items.forEach((item) => {
-        const uid = item.dataset.uid;
-        if (doSelect) {
-          selectedIds.add(uid);
-          item.classList.add("selected");
-          item.querySelector(".tree-item-checkbox").checked = true;
-        } else {
-          selectedIds.delete(uid);
-          item.classList.remove("selected");
-          item.querySelector(".tree-item-checkbox").checked = false;
-        }
-      });
-
-      groupCb.indeterminate = false;
-      lastClickedGroupEl = groupEl;
-      lastGroupClickAction = doSelect ? "select" : "deselect";
-      selectionFromPanel = true;
-      updateSummary();
-      notifySelectionChanged();
-      applyHighlightColors();
-      syncSelectionToViewer();
-      treeContainer.scrollTop = savedScroll;
+function indexTree(container) {
+  treeElements.clear();
+  treeGroupStates.clear();
+  treeAnchors.clear();
+  for (const group of container.querySelectorAll(TREE_GROUPS)) {
+    treeGroupStates.set(group, {
+      checkbox: group.firstElementChild?.querySelector(TREE_GROUP_CHECKBOXES),
+      total: 0,
+      selected: 0,
     });
-  });
-
-  // Bind subgroup checkbox events (Level 2 — select/deselect all items in subgroup)
-  const allSubgroups = Array.from(container.querySelectorAll(".tree-subgroup"));
-  allSubgroups.forEach((subEl) => {
-    const subCb = subEl.querySelector(".tree-subgroup-checkbox");
-    if (!subCb) return;
-
-    subCb.addEventListener("click", (e) => {
-      e.stopPropagation(); // prevent toggle of parent
-      const treeContainer = document.getElementById("object-tree");
-      const savedScroll = treeContainer.scrollTop;
-
-      pushSelectionState(); // Save state for undo
-      const doSelect = subCb.checked;
-
-      if (e.shiftKey && lastClickedSubgroupEl !== null) {
-        const lastIndex = allSubgroups.indexOf(lastClickedSubgroupEl);
-        const currentIndex = allSubgroups.indexOf(subEl);
-        if (lastIndex >= 0 && currentIndex >= 0) {
-          const start = Math.min(lastIndex, currentIndex);
-          const end = Math.max(lastIndex, currentIndex);
-          const shiftDoSelect = lastSubgroupClickAction === "select";
-          subCb.checked = shiftDoSelect;
-
-          for (let i = start; i <= end; i++) {
-            const g = allSubgroups[i];
-            const gCb = g.querySelector(".tree-subgroup-checkbox");
-            const gItems = g.querySelectorAll(".tree-item");
-            if (gCb) {
-              gCb.checked = shiftDoSelect;
-              gCb.indeterminate = false;
-            }
-            gItems.forEach((item) => {
-              const uid = item.dataset.uid;
-              if (shiftDoSelect) {
-                selectedIds.add(uid);
-                item.classList.add("selected");
-                item.querySelector(".tree-item-checkbox").checked = true;
-              } else {
-                selectedIds.delete(uid);
-                item.classList.remove("selected");
-                item.querySelector(".tree-item-checkbox").checked = false;
-              }
-            });
-          }
-
-          selectionFromPanel = true;
-          updateGroupCheckboxStates();
-          updateSummary();
-          notifySelectionChanged();
-          applyHighlightColors();
-          syncSelectionToViewer();
-          treeContainer.scrollTop = savedScroll;
-          return;
-        }
-      }
-
-      const items = subEl.querySelectorAll(".tree-item");
-      items.forEach((item) => {
-        const uid = item.dataset.uid;
-        if (doSelect) {
-          selectedIds.add(uid);
-          item.classList.add("selected");
-          item.querySelector(".tree-item-checkbox").checked = true;
-        } else {
-          selectedIds.delete(uid);
-          item.classList.remove("selected");
-          item.querySelector(".tree-item-checkbox").checked = false;
-        }
-      });
-
-      subCb.indeterminate = false;
-      lastClickedSubgroupEl = subEl;
-      lastSubgroupClickAction = doSelect ? "select" : "deselect";
-      selectionFromPanel = true;
-      updateGroupCheckboxStates();
-      updateSummary();
-      notifySelectionChanged();
-      applyHighlightColors();
-      syncSelectionToViewer();
-      treeContainer.scrollTop = savedScroll;
-    });
-  });
-
-  // Bind sub2group checkbox events (Level 3 — select/deselect all items in sub2group)
-  const allSub2groups = Array.from(container.querySelectorAll(".tree-sub2group"));
-  allSub2groups.forEach((sub2El) => {
-    const sub2Cb = sub2El.querySelector(".tree-sub2group-checkbox");
-    if (!sub2Cb) return;
-
-    sub2Cb.addEventListener("click", (e) => {
-      e.stopPropagation(); // prevent toggle of parent
-      const treeContainer = document.getElementById("object-tree");
-      const savedScroll = treeContainer.scrollTop;
-
-      pushSelectionState(); // Save state for undo
-      const doSelect = sub2Cb.checked;
-
-      if (e.shiftKey && lastClickedSub2groupEl !== null) {
-        const lastIndex = allSub2groups.indexOf(lastClickedSub2groupEl);
-        const currentIndex = allSub2groups.indexOf(sub2El);
-        if (lastIndex >= 0 && currentIndex >= 0) {
-          const start = Math.min(lastIndex, currentIndex);
-          const end = Math.max(lastIndex, currentIndex);
-          const shiftDoSelect = lastSub2groupClickAction === "select";
-          sub2Cb.checked = shiftDoSelect;
-
-          for (let i = start; i <= end; i++) {
-            const g = allSub2groups[i];
-            const gCb = g.querySelector(".tree-sub2group-checkbox");
-            const gItems = g.querySelectorAll(".tree-item");
-            if (gCb) {
-              gCb.checked = shiftDoSelect;
-              gCb.indeterminate = false;
-            }
-            gItems.forEach((item) => {
-              const uid = item.dataset.uid;
-              if (shiftDoSelect) {
-                selectedIds.add(uid);
-                item.classList.add("selected");
-                item.querySelector(".tree-item-checkbox").checked = true;
-              } else {
-                selectedIds.delete(uid);
-                item.classList.remove("selected");
-                item.querySelector(".tree-item-checkbox").checked = false;
-              }
-            });
-          }
-
-          selectionFromPanel = true;
-          updateGroupCheckboxStates();
-          updateSummary();
-          notifySelectionChanged();
-          applyHighlightColors();
-          syncSelectionToViewer();
-          treeContainer.scrollTop = savedScroll;
-          return;
-        }
-      }
-
-      const items = sub2El.querySelectorAll(".tree-item");
-      items.forEach((item) => {
-        const uid = item.dataset.uid;
-        if (doSelect) {
-          selectedIds.add(uid);
-          item.classList.add("selected");
-          item.querySelector(".tree-item-checkbox").checked = true;
-        } else {
-          selectedIds.delete(uid);
-          item.classList.remove("selected");
-          item.querySelector(".tree-item-checkbox").checked = false;
-        }
-      });
-
-      sub2Cb.indeterminate = false;
-      lastClickedSub2groupEl = sub2El;
-      lastSub2groupClickAction = doSelect ? "select" : "deselect";
-      selectionFromPanel = true;
-      updateGroupCheckboxStates();
-      updateSummary();
-      notifySelectionChanged();
-      applyHighlightColors();
-      syncSelectionToViewer();
-      treeContainer.scrollTop = savedScroll;
-    });
-  });
-
-  // Bind click events with Shift+click support (select AND deselect range)
-  // Unified handler: works for both clicking the row and clicking the checkbox
-  const allItems = Array.from(container.querySelectorAll(".tree-item"));
-  allItems.forEach((el, index) => {
-    el.addEventListener("click", (e) => {
-      const treeContainer = document.getElementById("object-tree");
-      const savedScroll = treeContainer.scrollTop;
-
-      pushSelectionState(); // Save state for undo
-      const isCheckboxClick = e.target.classList.contains("tree-item-checkbox");
-
-      // ── Shift+click range selection ──
-      if (e.shiftKey && lastClickedItem !== null) {
-        const lastIndex = allItems.indexOf(lastClickedItem);
-        if (lastIndex >= 0) {
-          const start = Math.min(lastIndex, index);
-          const end = Math.max(lastIndex, index);
-          const doSelect = lastClickAction === "select";
-
-          // If clicking checkbox, override browser's toggle to match range action
-          if (isCheckboxClick) {
-            e.target.checked = doSelect;
-          }
-
-          for (let i = start; i <= end; i++) {
-            const item = allItems[i];
-            const uid = item.dataset.uid;
-            if (doSelect) {
-              selectedIds.add(uid);
-              item.classList.add("selected");
-              item.querySelector(".tree-item-checkbox").checked = true;
-            } else {
-              selectedIds.delete(uid);
-              item.classList.remove("selected");
-              item.querySelector(".tree-item-checkbox").checked = false;
-            }
-          }
-          selectionFromPanel = true;
-          updateGroupCheckboxStates();
-          updateSummary();
-          notifySelectionChanged();
-          applyHighlightColors();
-          syncSelectionToViewer();
-          treeContainer.scrollTop = savedScroll;
-          return;
-        }
-      }
-
-      // ── Normal click (no Shift) ──
-      const uid = el.dataset.uid;
-
-      if (isCheckboxClick) {
-        // Checkbox was already toggled by browser before click event fires
-        const newChecked = e.target.checked;
-        lastClickAction = newChecked ? "select" : "deselect";
-        if (newChecked) {
-          selectedIds.add(uid);
-          el.classList.add("selected");
-        } else {
-          selectedIds.delete(uid);
-          el.classList.remove("selected");
-        }
-        lastClickedItem = el;
-        selectionFromPanel = true;
-        updateGroupCheckboxStates();
-        updateSummary();
-        notifySelectionChanged();
-        applyHighlightColors();
-        syncSelectionToViewer();
-        treeContainer.scrollTop = savedScroll;
-      } else {
-        // Click on row text — toggle selection
-        selectionFromPanel = true;
-        lastClickAction = selectedIds.has(uid) ? "deselect" : "select";
-        toggleSelection(uid, el);
-        lastClickedItem = el;
-        treeContainer.scrollTop = savedScroll;
-      }
-    });
-  });
-
-  // If some external action (e.g. "Thu gọn tất cả") changed list height,
-  // reset scroll to the start so the UI doesn't clamp to the bottom.
-  if (shouldScrollToTop) {
-    if (container) container.scrollTop = 0;
-    shouldScrollToTop = false;
   }
+
+  for (const item of container.querySelectorAll(".tree-item")) {
+    const key = item.dataset.uid;
+    treeElements.set(key, item);
+    for (let group = parentTreeGroup(item); group; group = parentTreeGroup(group)) {
+      const state = treeGroupStates.get(group);
+      state.total++;
+      if (selectedIds.has(key)) state.selected++;
+    }
+  }
+  for (const state of treeGroupStates.values()) refreshGroupCheckbox(state);
 }
 
-// ── Update group checkbox states after individual item changes ──
-// Works for all levels: tree-group, tree-subgroup, tree-sub2group
-function updateGroupCheckboxStates() {
-  // Update Level 3 (sub2group) first — bottom up
-  document.querySelectorAll(".tree-sub2group").forEach((el) => {
-    const cb = el.querySelector(".tree-sub2group-checkbox");
-    if (!cb) return;
-    const items = el.querySelectorAll(".tree-item");
-    const total = items.length;
-    let checked = 0;
-    items.forEach((item) => {
-      if (selectedIds.has(item.dataset.uid)) checked++;
-    });
-    cb.checked = checked === total;
-    cb.indeterminate = checked > 0 && checked < total;
-  });
-
-  // Update Level 2 (subgroup)
-  document.querySelectorAll(".tree-subgroup").forEach((el) => {
-    const cb = el.querySelector(".tree-subgroup-checkbox");
-    if (!cb) return;
-    const items = el.querySelectorAll(".tree-item");
-    const total = items.length;
-    let checked = 0;
-    items.forEach((item) => {
-      if (selectedIds.has(item.dataset.uid)) checked++;
-    });
-    cb.checked = checked === total;
-    cb.indeterminate = checked > 0 && checked < total;
-  });
-
-  // Update Level 1 (group) — top level
-  document.querySelectorAll(".tree-group").forEach((groupEl) => {
-    const groupCb = groupEl.querySelector(".tree-group-checkbox");
-    if (!groupCb) return;
-    const items = groupEl.querySelectorAll(".tree-item");
-    const total = items.length;
-    let checked = 0;
-    items.forEach((item) => {
-      if (selectedIds.has(item.dataset.uid)) checked++;
-    });
-    groupCb.checked = checked === total;
-    groupCb.indeterminate = checked > 0 && checked < total;
-  });
+function refreshTreeSelection(previous) {
+  const changedGroups = new Set();
+  function updateItem(key, isSelected) {
+    const item = treeElements.get(key);
+    if (!item) return;
+    item.classList.toggle("selected", isSelected);
+    item.querySelector(".tree-item-checkbox").checked = isSelected;
+    for (let group = parentTreeGroup(item); group; group = parentTreeGroup(group)) {
+      const state = treeGroupStates.get(group);
+      state.selected += isSelected ? 1 : -1;
+      changedGroups.add(state);
+    }
+  }
+  for (const key of previous) if (!selectedIds.has(key)) updateItem(key, false);
+  for (const key of selectedIds) if (!previous.has(key)) updateItem(key, true);
+  for (const state of changedGroups) refreshGroupCheckbox(state);
 }
 
-function toggleSelection(uid, el) {
-  const treeContainer = document.getElementById("object-tree");
-  const savedScroll = treeContainer ? treeContainer.scrollTop : 0;
+function handleTreeClick(event) {
+  const target = event.target;
+  const item = target.closest(".tree-item");
+  const groupCheckbox = target.closest(TREE_GROUP_CHECKBOXES);
+  const header = target.closest(".tree-group-header, .tree-subgroup-header, .tree-sub2group-header");
+  const group = header?.parentElement;
 
-  pushSelectionState(); // Save state for undo
+  if (!item && !groupCheckbox) {
+    if (!group) return;
+    const expanded = group.classList.contains("collapsed");
+    setTreeGroupExpanded(group, expanded);
+    if (!expanded) {
+      for (const child of group.querySelectorAll(TREE_GROUPS)) setTreeGroupExpanded(child, false);
+    }
+    return;
+  }
 
-  if (selectedIds.has(uid)) {
-    selectedIds.delete(uid);
-    el.classList.remove("selected");
-    el.querySelector(".tree-item-checkbox").checked = false;
+  const selector = item ? ".tree-item" : TREE_GROUP_SELECTORS.find((name) => group.matches(name));
+  const element = item || group;
+  const checkbox = groupCheckbox || (target.matches(".tree-item-checkbox") ? target : null);
+  const anchor = treeAnchors.get(selector);
+  let shouldSelect = checkbox ? checkbox.checked : !selectedIds.has(item.dataset.uid);
+  let range = [element];
+  if (event.shiftKey && anchor) {
+    const entries = [...event.currentTarget.querySelectorAll(selector)];
+    const first = entries.indexOf(anchor.element);
+    const last = entries.indexOf(element);
+    if (first >= 0 && last >= 0) {
+      range = entries.slice(Math.min(first, last), Math.max(first, last) + 1);
+      shouldSelect = anchor.shouldSelect;
+    }
   } else {
-    selectedIds.add(uid);
-    el.classList.add("selected");
-    el.querySelector(".tree-item-checkbox").checked = true;
+    treeAnchors.set(selector, { element, shouldSelect });
   }
-  updateGroupCheckboxStates();
-  updateSummary();
-  notifySelectionChanged();
-  applyHighlightColors();
-  syncSelectionToViewer();
-
-  // Restore scroll position to prevent auto-scroll
-  if (treeContainer) treeContainer.scrollTop = savedScroll;
+  const keys = new Set(selectedIds);
+  for (const entry of range) {
+    for (const row of item ? [entry] : entry.querySelectorAll(".tree-item")) {
+      if (shouldSelect) keys.add(row.dataset.uid);
+      else keys.delete(row.dataset.uid);
+    }
+  }
+  setObjectSelection(keys);
+  if (groupCheckbox) refreshGroupCheckbox(treeGroupStates.get(group));
+  else if (checkbox) checkbox.checked = selectedIds.has(item.dataset.uid);
 }
 
+function showTreeItemTooltip(event) {
+  const item = event.target.closest(".tree-item");
+  if (!item) return;
+  const name = item.querySelector(".tree-item-name");
+  const obj = catalogById.get(item.dataset.uid);
+  if (obj && !name.title) name.title = buildTooltip(obj);
+}
 
-
-
-
-
-// ── Collapse / Expand All Groups ──
 function collapseAll() {
-  // Collapse ALL levels: group, subgroup, sub2group
-  document.querySelectorAll(".tree-group").forEach((g) => g.classList.add("collapsed"));
-  document.querySelectorAll(".tree-subgroup").forEach((g) => g.classList.add("collapsed"));
-  document.querySelectorAll(".tree-sub2group").forEach((g) => g.classList.add("collapsed"));
-  // Browser may clamp scrollTop to the new max position (often the bottom).
-  // Force reset to top immediately after reflow.
-  shouldScrollToTop = true;
-  requestAnimationFrame(() => {
-    const treeContainer = document.getElementById("object-tree");
-    if (treeContainer) treeContainer.scrollTop = 0;
-    shouldScrollToTop = false;
-  });
-  console.log("[ObjectExplorer] Collapse all triggered (all levels), will scroll to top");
+  for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, false);
+  document.getElementById("object-tree").scrollTop = 0;
 }
 
 function expandAll() {
-  // Expand ALL levels: group, subgroup, sub2group
-  document.querySelectorAll(".tree-group").forEach((g) => g.classList.remove("collapsed"));
-  document.querySelectorAll(".tree-subgroup").forEach((g) => g.classList.remove("collapsed"));
-  document.querySelectorAll(".tree-sub2group").forEach((g) => g.classList.remove("collapsed"));
+  for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, true);
 }
 
 function getGroupKey(obj, groupBy) {
@@ -3825,89 +3464,18 @@ function handleViewerSelectionChanged(data) {
       }
     }
 
-    // Step 6: Apply selection to panel
-    selectedIds.clear();
-    for (const uid of matchedUids) {
-      selectedIds.add(uid);
-    }
-
-    // Step 7: Update tree UI checkboxes
-    const treeItems = document.querySelectorAll(".tree-item");
-    for (const el of treeItems) {
-      const uid = el.dataset.uid;
-      const isSelected = selectedIds.has(uid);
-      el.classList.toggle("selected", isSelected);
-      const cb = el.querySelector(".tree-item-checkbox");
-      if (cb) cb.checked = isSelected;
-    }
-
-    // Step 8: Update summary + statistics
-    updateGroupCheckboxStates();
+    selectedIds = matchedUids;
+    refreshTreeSelection(prevSelectedUids);
     updateSummary();
     notifySelectionChanged();
-    applyHighlightColors();
 
-    // Auto-scroll to selected item(s) based on their position in the current tree DOM.
-    // - Single selection: scroll to that item.
-    // - Multiple selection: scroll to the bottom-most selected item.
-    if (matchedUids.size > 0) {
-      requestAnimationFrame(() => {
-        const container = document.getElementById("object-tree");
-        if (!container) return;
-
-        const allTreeItems = document.querySelectorAll(".tree-item");
-        let targetEl = null;
-
-        if (targetUid) {
-          for (const el of allTreeItems) {
-            if (el.dataset.uid === targetUid) {
-              targetEl = el;
-              break;
-            }
-          }
-        }
-
-        // Fallback: if the target uid isn't currently rendered (filters/collapse),
-        // scroll to the bottom-most selected item currently present in DOM.
-        if (!targetEl) {
-          for (const el of allTreeItems) {
-            const uid = el.dataset.uid;
-            if (matchedUids.has(uid)) {
-              targetEl = el;
-              targetUid = uid;
-            }
-          }
-        }
-
-        if (targetEl && targetUid) {
-          // Auto-expand ALL parent containers if collapsed (so the element can be scrolled to).
-          let didExpand = false;
-          const parentGroup = targetEl.closest(".tree-group");
-          if (parentGroup && parentGroup.classList.contains("collapsed")) {
-            parentGroup.classList.remove("collapsed");
-            didExpand = true;
-          }
-          const parentSubgroup = targetEl.closest(".tree-subgroup");
-          if (parentSubgroup && parentSubgroup.classList.contains("collapsed")) {
-            parentSubgroup.classList.remove("collapsed");
-            didExpand = true;
-          }
-          const parentSub2group = targetEl.closest(".tree-sub2group");
-          if (parentSub2group && parentSub2group.classList.contains("collapsed")) {
-            parentSub2group.classList.remove("collapsed");
-            didExpand = true;
-          }
-
-          const doScroll = () => {
-            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-            console.log(`[ObjectExplorer] Scrolled to selected item: ${targetUid}`);
-          };
-
-          // If we just expanded, wait one more frame for layout to settle.
-          if (didExpand) requestAnimationFrame(doScroll);
-          else doScroll();
-        }
-      });
+    const key = treeElements.has(targetUid) ? targetUid : [...matchedUids].find((uid) => treeElements.has(uid));
+    const row = treeElements.get(key);
+    if (row && document.getElementById("tab-objects").classList.contains("active")) {
+      for (let group = parentTreeGroup(row); group; group = parentTreeGroup(group)) {
+        setTreeGroupExpanded(group, true);
+      }
+      row.scrollIntoView({ block: "nearest" });
     }
   } catch (e) {
     console.warn("[ObjectExplorer] Viewer selection sync error:", e);
@@ -3918,10 +3486,7 @@ function handleViewerSelectionChanged(data) {
 async function resetAll() {
   selectedIds.clear();
   isolateActive = false;
-  lastClickedItem = null;
-  lastClickedGroupEl = null;
-  lastClickedSubgroupEl = null;
-  lastClickedSub2groupEl = null;
+  treeAnchors.clear();
 
   updateIsolationControls();
 

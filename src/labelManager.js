@@ -11,6 +11,7 @@ import { onEvent } from "./main.js";
 import { buildFieldCatalog, FILTER_GROUPS, objectKey, readField } from "./objectCatalog.js";
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
+import { renderScrollBlocks } from "./scrollBlocks.js";
 
 
 let viewerRef = null;
@@ -36,7 +37,6 @@ let targetsDirty = true;
 let renderTimer = null;
 let rendering = false;
 let renderAgain = false;
-let previewPage = 0;
 let previewQuery = "";
 let autoOpened = false;
 let warmIndex = 0;
@@ -44,7 +44,6 @@ let focusedObject = null;
 let targetObjects = [];
 let targetIndex = new Map();
 let nextIconId = 500000000 + Math.floor(Math.random() * 500000000);
-const PREVIEW_PAGE_SIZE = 30;
 const geometryCache = new Map();
 const badgeCache = new Map();
 const activeLabels = new Map();
@@ -712,11 +711,15 @@ export function initLabelManager(api, viewer) {
   });
   document.getElementById("label-preview-search").addEventListener("input", (event) => {
     previewQuery = event.target.value.trim().toLocaleLowerCase("vi");
-    previewPage = 0;
     renderPreviewList();
+    document.getElementById("label-preview-list").scrollTop = 0;
   });
-  document.getElementById("label-prev-page").addEventListener("click", () => changePreviewPage(-1));
-  document.getElementById("label-next-page").addEventListener("click", () => changePreviewPage(1));
+  document.getElementById("label-preview-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-label-index]");
+    if (!button) return;
+    const entry = targetObjects[Number(button.dataset.labelIndex)];
+    if (entry) selectLabelObject(entry.obj, true);
+  });
   window.addEventListener("objects-scanned", () => {
     geometryCache.clear();
     geometryVersion++;
@@ -748,8 +751,7 @@ export function initLabelManager(api, viewer) {
     const selected = getSelectedIds();
     if (selected.size === 1) {
       focusedObject = getSelectedObjects()[0] || null;
-      if (focusedObject) locatePreviewObject(objectKey(focusedObject));
-      renderPreviewList();
+      updatePreviewFocus(true);
       renderObjectDetails();
     }
     if (labelScope === "selected") applyLabels();
@@ -788,8 +790,7 @@ function handleIconPicked(event) {
 async function selectLabelObject(obj, zoom) {
   const key = objectKey(obj);
   focusedObject = obj;
-  locatePreviewObject(key);
-  renderPreviewList();
+  updatePreviewFocus(true);
   renderObjectDetails();
   if (labelsEnabled && !paused) scheduleLabelRender(0);
   const selector = { modelObjectIds: [{ modelId: obj.modelId, objectRuntimeIds: [obj.id] }] };
@@ -1010,7 +1011,6 @@ async function reconcileLabels() {
     if (!stillCurrent()) return;
     targetObjects = sortedTargets(objects);
     targetIndex = new Map(targetObjects.map((entry, index) => [entry.key, index]));
-    previewPage = Math.min(previewPage, Math.max(0, Math.ceil(targetObjects.length / PREVIEW_PAGE_SIZE) - 1));
     warmIndex = 0;
     resolved.clear();
     positioned.clear();
@@ -1862,43 +1862,42 @@ function matchingPreviewObjects() {
       .join(" ").toLocaleLowerCase("vi").includes(previewQuery));
 }
 
-function locatePreviewObject(key) {
-  const index = previewQuery ? matchingPreviewObjects().findIndex((entry) => entry.key === key) : targetIndex.get(key);
-  if (index >= 0) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
+function updatePreviewFocus(scroll = false) {
+  const list = document.getElementById("label-preview-list");
+  const previous = list.querySelector(".active-selected");
+  const index = focusedObject && targetIndex.get(objectKey(focusedObject));
+  const next = Number.isInteger(index) ? list.querySelector('[data-label-index="' + index + '"]') : null;
+  if (previous && previous !== next) {
+    previous.classList.remove("active-selected");
+    previous.setAttribute("aria-pressed", "false");
+  }
+  if (next) {
+    next.classList.add("active-selected");
+    next.setAttribute("aria-pressed", "true");
+    if (scroll && document.getElementById("tab-labels").classList.contains("active")) {
+      next.scrollIntoView({ block: "nearest" });
+    }
+  }
 }
 
 function renderPreviewList() {
   const list = document.getElementById("label-preview-list");
   const matches = matchingPreviewObjects();
-  previewPage = Math.min(previewPage, Math.max(0, Math.ceil(matches.length / PREVIEW_PAGE_SIZE) - 1));
+  const focusedKey = focusedObject && objectKey(focusedObject);
   document.getElementById("label-preview-count").textContent = matches.length.toLocaleString("vi-VN");
-  const start = previewPage * PREVIEW_PAGE_SIZE;
-  const rows = matches.slice(start, start + PREVIEW_PAGE_SIZE);
-  list.replaceChildren();
-  for (const { obj, key } of rows) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "label-preview-item";
-    row.classList.toggle("active-selected", Boolean(focusedObject && objectKey(focusedObject) === key));
-    const title = document.createElement("strong");
-    title.textContent = obj.name || obj.smartName;
-    const subtitle = document.createElement("span");
+  list.innerHTML = renderScrollBlocks(matches, ({ obj, key }) => {
+    const title = obj.name || obj.smartName;
     const { text } = getFormattedLabelText(obj, currentLabelField);
-    subtitle.textContent = [obj.modelName, obj.ifcClass, text !== title.textContent && text, "#" + obj.id].filter(Boolean).join(" · ");
-    row.append(title, subtitle);
-    row.addEventListener("click", () => selectLabelObject(obj, true));
-    list.append(row);
+    const subtitle = [obj.modelName, obj.ifcClass, text !== title && text, "#" + obj.id].filter(Boolean).join(" · ");
+    const active = key === focusedKey;
+    return '<button type="button" class="label-preview-item' + (active ? ' active-selected' : '') +
+      '" data-label-index="' + targetIndex.get(key) + '" aria-pressed="' + active + '">' +
+      '<strong title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</strong>' +
+      '<span title="' + escapeHtml(subtitle) + '">' + escapeHtml(subtitle) + '</span></button>';
+  });
+  if (!matches.length && previewQuery) {
+    list.innerHTML = '<p class="label-preview-empty">Không tìm thấy đối tượng khớp.</p>';
   }
-  document.getElementById("label-prev-page").disabled = previewPage === 0;
-  document.getElementById("label-next-page").disabled = start + rows.length >= matches.length;
-  document.getElementById("label-page-number").textContent =
-    rows.length ? (start + 1) + "–" + (start + rows.length) + " / " + matches.length : "0";
-}
-
-function changePreviewPage(change) {
-  previewPage += change;
-  renderPreviewList();
-  scheduleLabelRender(0);
 }
 
 function renderObjectDetails() {

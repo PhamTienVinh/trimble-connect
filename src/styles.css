@@ -2245,11 +2245,6 @@ select option {
   color: var(--text-muted);
 }
 
-.label-page-controls {
-  justify-content: space-between;
-  margin-top: 8px;
-}
-
 .label-object-details {
   padding: 10px;
   overflow-wrap: anywhere;

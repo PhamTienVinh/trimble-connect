@@ -101,10 +101,11 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.deepEqual(selectionCalls.at(-1), { modelObjectIds: [{ modelId: "revit", objectRuntimeIds: [7] }] });
     assert.equal(explorer.getSelectedObjects()[0].name, "Wall 7");
 
-    // More than five times the old camera-independent label limit.
+    // Both continuous lists extend beyond their former page sizes.
+    const modelSize = 160;
     const catalogs = ["tekla", "revit"].map((modelId) => ({
       modelId,
-      objects: Array.from({ length: 84 }, (_, id) => ({ id: id + 1, class: "IfcBeam", product: { name: modelId + " beam " + id } })),
+      objects: Array.from({ length: modelSize }, (_, id) => ({ id: id + 1, class: "IfcBeam", product: { name: modelId + " beam " + id } })),
     }));
     const systemIcon = { id: 42 };
     const icons = new Map([[42, systemIcon]]);
@@ -112,15 +113,15 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     viewer.getObjectProperties = async (model, ids) => catalogs.find(({ modelId }) => modelId === model).objects
       .filter(({ id }) => ids.includes(id));
     viewer.getHierarchyChildren = async () => [];
-    viewer.getObjectBoundingBoxes = async (model, ids) => ids.filter((id) => id !== 84).reverse().map((id) => ({
+    viewer.getObjectBoundingBoxes = async (model, ids) => ids.filter((id) => id !== modelSize).reverse().map((id) => ({
       id,
       boundingBox: {
         min: { x: id + (model === "tekla" ? 0 : 1000), y: 0, z: 0 },
         max: { x: id + (model === "tekla" ? 0 : 1000), y: 2, z: 1 },
       },
     }));
-    viewer.getObjectPositions = async (model, ids) => model === "tekla" && ids.includes(84)
-      ? [{ id: 84, position: { x: 84, y: 1, z: 1 } }]
+    viewer.getObjectPositions = async (model, ids) => model === "tekla" && ids.includes(modelSize)
+      ? [{ id: modelSize, position: { x: modelSize, y: 1, z: 1 } }]
       : [];
     viewer.addIcon = async (batch) => {
       assert.ok(batch.length <= 16);
@@ -132,15 +133,18 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
       cameraRequests++;
       throw new Error("camera unavailable");
     };
+    document.getElementById("search-input").value = "";
     await explorer.scanObjects();
-    assert.equal(explorer.getAllObjects().length, 168);
+    assert.equal(explorer.getAllObjects().length, modelSize * 2);
+    assert.equal(document.getElementById("object-tree").innerHTML.match(/data-uid=/g).length, modelSize * 2);
     const labelManager = await server.ssrLoadModule("/src/labelManager.js");
     labelManager.initLabelManager({}, viewer);
     await labelManager.applyLabels();
     await until(() => document.getElementById("label-status-text").textContent === "Đã xử lý toàn bộ phạm vi nhãn.");
-    assert.equal(icons.size, 168, "167 objects plus an unrelated icon");
+    assert.equal(icons.size, modelSize * 2, "319 objects plus an unrelated icon");
+    assert.equal(document.getElementById("label-preview-list").innerHTML.match(/data-label-index=/g).length, modelSize * 2);
     assert.equal(cameraRequests, 0, "full mode does not depend on camera data");
-    assert.equal(new Set([...icons.values()].filter((icon) => icon.position).map((icon) => icon.position.x)).size, 167);
+    assert.equal(new Set([...icons.values()].filter((icon) => icon.position).map((icon) => icon.position.x)).size, modelSize * 2 - 1);
     assert.equal(document.getElementById("label-coverage-note").textContent, "1 chưa có vị trí 3D");
     const displayMode = document.getElementById("label-display-mode");
     displayMode.value = "adaptive";

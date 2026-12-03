@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
-  "description": "Explore BIM objects, compare scoped quantities, and stream 3D labels for the full project or current camera view.",
-  "version": "1.2.0",
+  "description": "Scroll through BIM objects, scoped quantities, and 3D labels with color-coded controls.",
+  "version": "1.3.0",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
   "url": "https://phamtienvinh.github.io/trimble-connect/index.html"
 }

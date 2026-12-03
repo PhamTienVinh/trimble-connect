@@ -12,8 +12,7 @@ import {
 import { objectKey } from "./objectCatalog.js";
 import { buildStatistics, QUANTITIES } from "./statisticsData.js";
 
-const GROUPS_PER_PAGE = 24;
-const MEMBERS_PER_BATCH = 30;
+const SCROLL_BATCH = 48;
 const byId = (id) => document.getElementById(id);
 const integer = new Intl.NumberFormat("vi-VN");
 const format = new Map(QUANTITIES.map(({ digits }) => [
@@ -24,7 +23,8 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => 
 })[char]);
 
 let result = null;
-let page = 0;
+let groupLimit = SCROLL_BATCH;
+let observer;
 let exporting = false;
 const opened = new Map();
 
@@ -33,7 +33,8 @@ export function initSteelStatistics() {
   const search = byId("stats-search");
   let searchTimer;
   const resetTable = () => {
-    page = 0;
+    groupLimit = SCROLL_BATCH;
+    byId("stats-table-container").scrollTop = 0;
     opened.clear();
     updateStatistics();
   };
@@ -64,8 +65,12 @@ export function initSteelStatistics() {
       option.setAttribute("aria-pressed", String(option === button));
     }
   });
-  byId("stats-prev-page").addEventListener("click", () => changePage(-1));
-  byId("stats-next-page").addEventListener("click", () => changePage(1));
+  if (typeof IntersectionObserver === "function") {
+    observer = new IntersectionObserver(loadScrolledRows, {
+      root: byId("stats-table-container"),
+      rootMargin: "0px 0px 240px",
+    });
+  }
   byId("btn-export-scope").addEventListener("click", exportExcel);
   byId("btn-container-isolate").addEventListener("click", toggleObjectIsolation);
   byId("stats-table-body").addEventListener("click", handleTableClick);
@@ -91,7 +96,7 @@ function updateStatistics() {
   const scope = byId("stats-filter-scope").value;
   const searched = Boolean(byId("stats-search").value.trim());
   if (searched && groups.length === 1 && !opened.has(groups[0].key)) {
-    opened.set(groups[0].key, MEMBERS_PER_BATCH);
+    opened.set(groups[0].key, observer ? SCROLL_BATCH : groups[0].rows.length);
   }
   byId("stats-result-count").textContent = integer.format(rows.length) + " đối tượng";
   byId("stats-group-count").textContent = integer.format(groups.length) + " nhóm";
@@ -106,7 +111,6 @@ function updateStatistics() {
     scope === "filtered" ? "Bộ lọc ở tab Đối tượng chưa trả về kết quả." :
     "Mở mô hình 3D để xem thống kê.";
   byId("stats-table").hidden = !rows.length;
-  page = Math.min(page, Math.max(0, Math.ceil(groups.length / GROUPS_PER_PAGE) - 1));
   renderTable();
 }
 
@@ -131,13 +135,19 @@ function groupHtml(group, index) {
   const visible = opened.get(group.key) || 0;
   const title = escapeHtml(group.title);
   const subtitle = group.subtitle ? '<small>' + escapeHtml(group.subtitle) + '</small>' : "";
-  let html = '<tr role="row" class="stat-group" data-group-index="' + index + '"><th scope="row" role="rowheader">' +
+  const header = '<tr role="row" class="stat-group" data-group-index="' + index + '"><th scope="row" role="rowheader">' +
     '<div class="stat-name-controls"><input type="checkbox" class="stat-checkbox" aria-label="Chọn nhóm ' + title + '">' +
     '<button type="button" class="stat-disclosure" data-toggle-group aria-expanded="' + Boolean(visible) + '">' +
     '<span class="stat-chevron" aria-hidden="true"></span><span class="stat-name"><strong>' + title + '</strong>' + subtitle + '</span></button></div></th>' +
     countCell(group.rows.length, true) + metricCells(group.totals) + '</tr>';
-  if (!visible) return html;
-  for (let i = 0; i < Math.min(visible, group.rows.length); i++) {
+  if (!visible) return header;
+  return header + memberRows(group, index, 0, visible) +
+    (visible < group.rows.length ? scrollMarker('data-scroll-members="' + index + '"') : "");
+}
+
+function memberRows(group, index, start, end) {
+  let html = "";
+  for (let i = start; i < Math.min(end, group.rows.length); i++) {
     const row = group.rows[i];
     const name = escapeHtml(row.name || "Đối tượng #" + row.id);
     const detail = escapeHtml([row.isAssemblyContainer ? "Bản ghi Assembly" : row.ifcClass, row.modelName].filter(Boolean).join(" · "));
@@ -146,52 +156,74 @@ function groupHtml(group, index) {
       '<span class="stat-name"><strong>' + name + '</strong>' + (detail ? '<small>' + detail + '</small>' : "") + '</span></div></th>' +
       countCell(1) + metricCells(row) + '</tr>';
   }
-  if (visible < group.rows.length) {
-    const next = Math.min(MEMBERS_PER_BATCH, group.rows.length - visible);
-    html += '<tr role="row" class="stat-more"><td role="cell" colspan="5"><button type="button" class="btn-subtle" data-more-group="' + index +
-      '">Xem thêm ' + integer.format(next) + ' · còn ' + integer.format(group.rows.length - visible) + '</button></td></tr>';
-  }
   return html;
+}
+
+function scrollMarker(attribute) {
+  return '<tr class="stats-scroll-marker" ' + attribute + ' aria-hidden="true"><td colspan="5"></td></tr>';
+}
+
+function observeScrollMarkers() {
+  if (observer) {
+    for (const marker of byId("stats-table-body").querySelectorAll(".stats-scroll-marker")) observer.observe(marker);
+  }
 }
 
 function renderTable() {
   const { groups, rows, totals } = result;
-  const offset = page * GROUPS_PER_PAGE;
-  const pageGroups = groups.slice(offset, offset + GROUPS_PER_PAGE);
-  byId("stats-table-body").innerHTML = pageGroups.map((group, i) => groupHtml(group, offset + i)).join("");
+  observer?.disconnect();
+  const shown = observer ? Math.min(groupLimit, groups.length) : groups.length;
+  byId("stats-table-body").innerHTML = groups.slice(0, shown).map(groupHtml).join("") +
+    (shown < groups.length ? scrollMarker('data-scroll-groups data-next-index="' + shown + '"') : "");
   byId("stats-table-footer").innerHTML = rows.length
     ? '<tr role="row"><th scope="row" role="rowheader">Tổng cộng</th>' + countCell(rows.length) + metricCells(totals) + '</tr>'
     : "";
-  byId("stats-pagination").hidden = groups.length <= GROUPS_PER_PAGE;
-  byId("stats-page-number").textContent = (offset + 1) + "–" + (offset + pageGroups.length) + " / " + integer.format(groups.length) + " nhóm";
-  byId("stats-prev-page").disabled = page === 0;
-  byId("stats-next-page").disabled = offset + pageGroups.length >= groups.length;
   updateSelectionControls();
+  observeScrollMarkers();
 }
 
-function changePage(delta) {
-  const next = page + delta;
-  if (next < 0 || next * GROUPS_PER_PAGE >= result.groups.length) return;
-  page = next;
-  renderTable();
-  byId("stats-table-container").scrollTop = 0;
+function loadScrolledRows(entries) {
+  const body = byId("stats-table-body");
+  const visible = entries.filter((entry) => entry.isIntersecting && body.contains(entry.target));
+  if (!visible.length) return;
+  for (const { target: marker } of visible) {
+    observer.unobserve(marker);
+    let remaining = false;
+    if (marker.hasAttribute("data-scroll-groups")) {
+      const start = Number(marker.dataset.nextIndex);
+      const end = Math.min(start + SCROLL_BATCH, result.groups.length);
+      marker.insertAdjacentHTML("beforebegin", result.groups.slice(start, end).map((group, i) => groupHtml(group, start + i)).join(""));
+      groupLimit = end;
+      marker.dataset.nextIndex = end;
+      remaining = end < result.groups.length;
+    } else {
+      const index = Number(marker.dataset.scrollMembers);
+      const group = result.groups[index];
+      const start = opened.get(group.key);
+      const end = Math.min(start + SCROLL_BATCH, group.rows.length);
+      marker.insertAdjacentHTML("beforebegin", memberRows(group, index, start, end));
+      opened.set(group.key, end);
+      remaining = end < group.rows.length;
+    }
+    if (!remaining) marker.remove();
+  }
+  updateSelectionControls();
+  observeScrollMarkers();
 }
 
 function handleTableClick(event) {
-  const more = event.target.closest("[data-more-group]");
   const toggle = event.target.closest("[data-toggle-group]");
-  if (!more && !toggle) return;
-  const index = Number(more ? more.dataset.moreGroup : toggle.closest("tr").dataset.groupIndex);
+  if (!toggle) return;
+  const index = Number(toggle.closest("tr").dataset.groupIndex);
   const group = result.groups[index];
   if (!group) return;
-  if (more) opened.set(group.key, (opened.get(group.key) || 0) + MEMBERS_PER_BATCH);
-  else if (opened.get(group.key)) opened.set(group.key, 0);
-  else opened.set(group.key, MEMBERS_PER_BATCH);
+  if (opened.get(group.key)) opened.set(group.key, 0);
+  else opened.set(group.key, observer ? SCROLL_BATCH : group.rows.length);
+  const container = byId("stats-table-container");
+  const scrollTop = container.scrollTop;
   renderTable();
-  const focus = more
-    ? byId("stats-table-body").querySelector('[data-more-group="' + index + '"]')
-    : null;
-  (focus || byId("stats-table-body").querySelector('[data-group-index="' + index + '"] [data-toggle-group]'))?.focus({ preventScroll: true });
+  container.scrollTop = scrollTop;
+  byId("stats-table-body").querySelector('[data-group-index="' + index + '"] [data-toggle-group]')?.focus({ preventScroll: true });
 }
 
 function rowsForCheckbox(checkbox) {
