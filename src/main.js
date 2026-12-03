@@ -6,11 +6,14 @@
  */
 
 import { connect } from "trimble-connect-workspace-api";
+import "./fonts/be-vietnam-pro.css";
 import "./styles.css";
 import "./panel.css";
 import { initObjectExplorer } from "./objectExplorer.js";
 import { initSteelStatistics } from "./steelStatistics.js";
 import { initLabelManager } from "./labelManager.js";
+import { initObjectInspector } from "./objectInspector.js";
+import { initPanelChrome } from "./panelIcons.js";
 
 // ── State ──
 let api = null;
@@ -82,12 +85,15 @@ function initTabs() {
 async function init() {
   console.log("[TC Extension] Initializing...");
   initTabs();
+  initPanelChrome();
+  const retryConnection = document.getElementById("btn-retry-connect");
+  retryConnection.addEventListener("click", () => window.location.reload());
 
   // Check if we're inside an iframe (required for TC extension)
   const isInIframe = window.parent !== window;
   if (!isInIframe) {
     console.warn("[TC Extension] Not running inside an iframe. TC Workspace API requires iframe context.");
-    setConnectionStatus(false, "Không trong iframe");
+    setConnectionStatus(false, "Mở trong Trimble Connect");
     return;
   }
 
@@ -122,6 +128,7 @@ async function init() {
     initObjectExplorer(api, viewer);
     initSteelStatistics();
     initLabelManager(api, viewer);
+    initObjectInspector(viewer);
 
     // Check if models are already loaded
     await checkExistingModels();
@@ -129,6 +136,7 @@ async function init() {
   } catch (error) {
     console.error("[TC Extension] Connection failed:", error);
     setConnectionStatus(false, "Lỗi kết nối");
+    retryConnection.hidden = false;
 
     // Log more details for debugging
     if (error.message) {

@@ -68,7 +68,7 @@ export function initSteelStatistics() {
   if (typeof IntersectionObserver === "function") {
     observer = new IntersectionObserver(loadScrolledRows, {
       root: byId("stats-table-container"),
-      rootMargin: "0px 0px 240px",
+      rootMargin: "240px 0px",
     });
   }
   byId("btn-export-scope").addEventListener("click", exportExcel);
@@ -99,6 +99,7 @@ function updateStatistics() {
     opened.set(groups[0].key, observer ? SCROLL_BATCH : groups[0].rows.length);
   }
   byId("stats-result-count").textContent = integer.format(rows.length) + " đối tượng";
+  byId("stats-scope-caption").textContent = byId("stats-filter-scope").selectedOptions[0]?.textContent || "";
   byId("stats-group-count").textContent = integer.format(groups.length) + " nhóm";
   byId("stats-quantity-status").textContent = missing
     ? integer.format(missing) + " đối tượng chưa có số liệu định lượng."
@@ -151,9 +152,11 @@ function memberRows(group, index, start, end) {
     const row = group.rows[i];
     const name = escapeHtml(row.name || "Đối tượng #" + row.id);
     const detail = escapeHtml([row.isAssemblyContainer ? "Bản ghi Assembly" : row.ifcClass, row.modelName].filter(Boolean).join(" · "));
+    const key = escapeHtml(objectKey(row));
     html += '<tr role="row" class="stat-member" data-group-index="' + index + '" data-member-index="' + i + '"><th scope="row" role="rowheader">' +
       '<div class="stat-name-controls"><input type="checkbox" class="stat-checkbox" aria-label="Chọn ' + name + '">' +
-      '<span class="stat-name"><strong>' + name + '</strong>' + (detail ? '<small>' + detail + '</small>' : "") + '</span></div></th>' +
+      '<button class="stat-name stat-inspect-button" type="button" data-inspect-key="' + key + '" data-inspect-anchor="' + key + '">' +
+      '<strong>' + name + '</strong>' + (detail ? '<small>' + detail + '</small>' : "") + '</button></div></th>' +
       countCell(1) + metricCells(row) + '</tr>';
   }
   return html;
@@ -180,6 +183,7 @@ function renderTable() {
     : "";
   updateSelectionControls();
   observeScrollMarkers();
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function loadScrolledRows(entries) {
@@ -209,6 +213,7 @@ function loadScrolledRows(entries) {
   }
   updateSelectionControls();
   observeScrollMarkers();
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function handleTableClick(event) {
@@ -263,6 +268,7 @@ async function exportExcel() {
   const stats = getStatistics();
   if (!stats.rows.length) return;
   const button = byId("btn-export-scope");
+  const buttonText = button.querySelector(".button-label-text");
   const scope = byId("stats-filter-scope");
   const groupBy = byId("stats-group-by").value;
   const query = byId("stats-search").value.trim();
@@ -275,7 +281,7 @@ async function exportExcel() {
   const modelNames = getModelNames();
   exporting = true;
   button.disabled = true;
-  button.textContent = "Đang xuất…";
+  buttonText.textContent = "Đang xuất…";
   try {
     const { exportToExcel } = await import("./excelExport.js");
     exportToExcel(stats.rows, groupBy, selectedOnly, {
@@ -293,7 +299,7 @@ async function exportExcel() {
     byId("stats-quantity-status").textContent = "Chưa xuất được Excel. Hãy thử lại.";
   } finally {
     exporting = false;
-    button.textContent = "Xuất Excel";
+    buttonText.textContent = "Xuất Excel";
     button.disabled = !result?.rows.length;
   }
 }

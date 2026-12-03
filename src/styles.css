@@ -638,12 +638,6 @@ select option {
   padding: 6px 14px;
 }
 
-.summary-row.summary-stats {
-  padding: 5px 14px;
-  border-top: 1px solid var(--border);
-  background: rgba(59, 130, 246, 0.03);
-}
-
 .summary-stats-grid {
   display: inline-flex;
   align-items: center;
@@ -653,10 +647,6 @@ select option {
   font-weight: 600;
   font-size: 10px;
   line-height: 1.4;
-}
-
-.summary-bar .divider {
-  color: var(--border);
 }
 
 /* Stat badges in summary bar */
@@ -2182,7 +2172,7 @@ select option {
 }
 
 
-.object-filters > summary, .label-object-details summary {
+.object-filters > summary {
   cursor: pointer;
   padding-block: 6px;
 }
@@ -2241,24 +2231,6 @@ select option {
   color: inherit;
 }
 
-.label-preview-item > span, .label-object-details > p {
+.label-preview-item > span {
   color: var(--text-muted);
-}
-
-.label-object-details {
-  padding: 10px;
-  overflow-wrap: anywhere;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.label-object-details dl {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-  gap: 4px 8px;
-}
-
-.label-object-details dd {
-  margin: 0;
-  white-space: pre-wrap;
 }

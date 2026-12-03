@@ -1,6 +1,8 @@
 export const objectKey = (obj) => `${obj.modelId}:${obj.id}`;
 
 const normalized = (value) => String(value).normalize("NFKC").trim().toLocaleLowerCase("vi");
+export const normalizeSearchText = (value) => normalized(value).normalize("NFD")
+  .replace(/\p{M}/gu, "").replace(/đ/g, "d");
 const hasValue = (value) => value !== undefined && value !== null &&
   (typeof value !== "string" || value.trim() !== "") && value !== "(Không xác định)";
 
@@ -129,16 +131,23 @@ const searchFields = [...new Set([
 ])];
 
 export function filterObjects(objects, text, filters) {
-  const query = normalized(text);
-  if (!query && !filters.length) return objects;
+  const terms = normalizeSearchText(text).split(/\s+/).filter(Boolean);
+  if (!terms.length && !filters.length) return objects;
   return objects.filter((obj) => {
     if (!matchesFilters(obj, filters)) return false;
-    if (!query) return true;
+    if (!terms.length) return true;
+    const remaining = new Set(terms);
+    function match(value) {
+      if (!hasValue(value)) return false;
+      const candidate = normalizeSearchText(value);
+      for (const term of remaining) if (candidate.includes(term)) remaining.delete(term);
+      return remaining.size === 0;
+    }
     for (const field of searchFields) {
-      if (hasValue(obj[field]) && normalized(obj[field]).includes(query)) return true;
+      if (match(obj[field])) return true;
     }
     for (const [, property] of propertyEntries(obj)) {
-      if (hasValue(property.value) && normalized(property.value).includes(query)) return true;
+      if (match(property.value)) return true;
     }
     return false;
   });

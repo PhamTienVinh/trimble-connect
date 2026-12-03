@@ -6,8 +6,9 @@
  */
 
 import { onEvent } from "./main.js";
-import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey } from "./objectCatalog.js";
+import { buildFieldCatalog, filterObjects, mergePropertySets, normalizeSearchText, objectKey } from "./objectCatalog.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
+import { icon } from "./panelIcons.js";
 
 // ── State ──
 let apiRef = null;
@@ -166,13 +167,16 @@ export function initObjectExplorer(api, viewer) {
   }
   const tree = document.getElementById("object-tree");
   tree.addEventListener("click", handleTreeClick);
-  tree.addEventListener("pointerover", showTreeItemTooltip);
-  tree.addEventListener("focusin", showTreeItemTooltip);
   document.getElementById("add-object-filter").addEventListener("click", () => addFilterRow());
   document.getElementById("clear-object-filters").addEventListener("click", () => {
     document.getElementById("object-filter-rows").replaceChildren();
-    clearSearch();
+    document.getElementById("filter-field-search").value = "";
+    applyObjectFilters();
   });
+  document.getElementById("filter-field-search").addEventListener("input", () => {
+    for (const row of document.querySelectorAll(".object-filter-row")) refreshFilterFields(row);
+  });
+  document.getElementById("btn-clear-selection").addEventListener("click", () => setObjectSelection([]));
   document.getElementById("select-filter-results").addEventListener("click", () => {
     applyObjectFilters();
     setObjectSelection(filteredObjects.map(objectKey));
@@ -222,6 +226,9 @@ export function getAllObjects() {
 }
 export function getFilteredObjects() {
   return filteredObjects;
+}
+export function getObjectByKey(key) {
+  return catalogById.get(key);
 }
 export function getSelectedIds() {
   return selectedIds;
@@ -2424,21 +2431,28 @@ function parseObjectProperties(props, modelId) {
 function refreshFilterFields(row) {
   const select = row.querySelector(".object-filter-field");
   const previous = select.value;
-  const groups = filterGroups.map(([name, fields]) => {
+  const query = normalizeSearchText(document.getElementById("filter-field-search").value);
+  const groups = filterGroups.flatMap(([name, fields]) => {
     const group = document.createElement("optgroup");
     group.label = name;
     for (const [key, label, numeric] of fields) {
+      if (query && key !== previous && !normalizeSearchText(name + " " + label).includes(query)) continue;
       const option = new Option(label, key);
       option.dataset.numeric = numeric ? "true" : "false";
       group.append(option);
     }
-    return group;
+    return group.children.length ? [group] : [];
   });
   select.replaceChildren(...groups);
   if (previous && ![...select.options].some((option) => option.value === previous)) {
     select.add(new Option(row.dataset.fieldLabel || previous, previous));
   }
-  select.value = previous || "assemblyPos";
+  if (!previous) {
+    const placeholder = new Option(groups.length ? "Chọn thuộc tính…" : "Không có trường khớp", "");
+    placeholder.disabled = true;
+    select.add(placeholder, 0);
+  }
+  select.value = previous || (query ? "" : "assemblyPos");
   row.dataset.fieldLabel = select.selectedOptions[0]?.textContent || "";
 }
 
@@ -2451,7 +2465,7 @@ function addFilterRow() {
     '<option value="gte">≥</option><option value="lte">≤</option>' +
     '<option value="exists">Có giá trị</option><option value="missing">Thiếu giá trị</option></select>' +
     '<input class="object-filter-value" aria-label="Giá trị" placeholder="Giá trị" autocomplete="off">' +
-    '<button type="button" class="icon-btn" aria-label="Xóa điều kiện">×</button>';
+    '<button type="button" class="panel-icon-button" aria-label="Xóa điều kiện">' + icon("close") + '</button>';
   refreshFilterFields(row);
   const value = row.querySelector("input");
   row.addEventListener("input", onSearchInput);
@@ -2466,6 +2480,7 @@ function addFilterRow() {
     applyObjectFilters();
   });
   document.getElementById("object-filter-rows").append(row);
+  row.querySelector("select").focus();
 }
 
 function onSearchInput() {
@@ -2477,19 +2492,54 @@ function applyObjectFilters() {
   clearTimeout(searchTimeout);
   const query = document.getElementById("search-input").value;
   document.getElementById("search-clear-btn").style.display = query ? "block" : "none";
-  const filters = [...document.querySelectorAll(".object-filter-row")].flatMap((row) => {
+  const active = [...document.querySelectorAll(".object-filter-row")].flatMap((row) => {
     const select = row.querySelector(".object-filter-field");
-    const operator = row.querySelector(".object-filter-operator").value;
+    const operation = row.querySelector(".object-filter-operator");
+    const operator = operation.value;
     const value = row.querySelector("input").value.trim();
     if (!select.value || (!value && operator !== "exists" && operator !== "missing")) return [];
-    return [{ field: select.value, operator, value, numeric: select.selectedOptions[0]?.dataset.numeric === "true" }];
+    const option = select.selectedOptions[0];
+    const fieldLabel = option?.parentElement?.tagName === "OPTGROUP" && select.value.startsWith("[")
+      ? option.parentElement.label + " · " + option.textContent : option?.textContent || select.value;
+    const operatorLabel = operation.selectedOptions[0]?.textContent || operator;
+    return [{ row, label: [fieldLabel, operatorLabel, value].filter(Boolean).join(" "), filter: {
+      field: select.value, operator, value, numeric: option?.dataset.numeric === "true",
+    } }];
   });
+  const filters = active.map(({ filter }) => filter);
+  const chips = document.getElementById("active-filter-chips");
+  if (chips) {
+    chips.hidden = !active.length;
+    chips.replaceChildren(...active.map(({ row, label }, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "filter-chip";
+      button.title = label;
+      button.setAttribute("aria-label", "Gỡ bộ lọc " + label);
+      const text = document.createElement("span");
+      text.textContent = label;
+      const close = document.createElement("span");
+      close.innerHTML = icon("close");
+      button.append(text, close);
+      button.addEventListener("click", () => {
+        row.remove();
+        applyObjectFilters();
+        (chips.children[index] || chips.children[index - 1] || document.querySelector(".object-filters summary"))?.focus();
+      });
+      return button;
+    }));
+  }
+  const count = document.getElementById("filter-count");
+  count.hidden = !active.length;
+  count.textContent = active.length.toLocaleString("vi-VN");
   const signature = JSON.stringify([query, filters]);
   if (filterCatalog === catalogObjects && filterSignature === signature) return;
   filterCatalog = catalogObjects;
   filterSignature = signature;
   filteredObjects = filterObjects(catalogObjects, query, filters);
-  document.getElementById("select-filter-results").disabled = filteredObjects.length === 0;
+  const selectResults = document.getElementById("select-filter-results");
+  selectResults.disabled = filteredObjects.length === 0;
+  selectResults.textContent = filteredObjects.length ? "Chọn " + filteredObjects.length.toLocaleString("vi-VN") + " kết quả" : "Chọn kết quả";
   updateSummary();
   renderTree();
   window.dispatchEvent(new CustomEvent("objects-filtered", { detail: filteredObjects }));
@@ -2695,49 +2745,22 @@ function buildAssemblyContainerGroupsForTree(objects, groupBy) {
 }
 
 // ── Render a single tree item HTML ──
-function renderTreeItemHtml(obj, groupBy) {
-  const uid = `${obj.modelId}:${obj.id}`;
+function renderTreeItemHtml(obj) {
+  const uid = objectKey(obj);
   const isSelected = selectedIds.has(uid);
-  const displayLabel = getObjectDisplayName(obj);
-  let html = `<div class="tree-item${isSelected ? " selected" : ""}" data-uid="${escHtml(uid)}" data-model-id="${escHtml(obj.modelId)}" data-object-id="${obj.id}">`;
-  html += `<input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(displayLabel)}" ${isSelected ? "checked" : ""} />`;
-  html += `<span class="tree-item-name">${escHtml(displayLabel)}</span>`;
-
-  // IFC Class badge
-  const ifcClassBadge = getIfcClassBadge(obj.ifcClass);
-  if (ifcClassBadge) {
-    html += `<span class="tree-item-badge ifc-class" title="${escHtml(obj.ifcClass)}">${ifcClassBadge}</span>`;
-  }
-
-  if (obj.sourceApp === "Tekla" || obj.sourceApp === "Revit") {
-    html += `<span class="tree-item-badge source-${obj.sourceApp.toLowerCase()}">${obj.sourceApp}</span>`;
-  }
-
-  // Assembly badges — show which container this child belongs to
-  // Only show when NOT already grouped by that field (avoid redundancy)
-  if (groupBy !== "assemblyPos" && groupBy !== "assemblyPosCode" && obj.assemblyPos && obj.assemblyPos !== "(Không xác định)") {
-    html += `<span class="tree-item-badge asm-pos" title="Assembly Pos: ${escHtml(obj.assemblyPos)}">${escHtml(obj.assemblyPos)}</span>`;
-  }
-  if (groupBy !== "assemblyPosCode" && groupBy !== "assemblyPos" && obj.assemblyPosCode && obj.assemblyPosCode !== "(Không xác định)") {
-    html += `<span class="tree-item-badge asm-code" title="Assembly Code: ${escHtml(obj.assemblyPosCode)}">${escHtml(obj.assemblyPosCode)}</span>`;
-  }
-
-  // Show parent container info when available
-  const containerInfo = getAssemblyContainerForObject(obj);
-  if (containerInfo && (containerInfo.assemblyPos || containerInfo.assemblyName) !== obj.assemblyPos && groupBy !== "assemblyPos" && groupBy !== "assemblyPosCode") {
-    // Show container relationship badge
-    const containerLabel = containerInfo.assemblyPos || containerInfo.assemblyName || `Container ${containerInfo.id}`;
-    html += `<span class="tree-item-badge asm-container" title="Parent Container: ${escHtml(containerLabel)}">🔗 ${escHtml(containerLabel.substring(0, 15))}</span>`;
-  }
-
-  // Profile badge
-  if (obj.profile) {
-    html += `<span class="tree-item-badge profile">${escHtml(obj.profile)}</span>`;
-  } else if (obj.type) {
-    html += `<span class="tree-item-badge">${escHtml(obj.type)}</span>`;
-  }
-  html += `</div>`;
-  return html;
+  const name = getObjectDisplayName(obj);
+  const mark = obj.partPos || obj.revitMark || obj.assemblyPos;
+  const metadata = [...new Set([mark, obj.ifcClass, obj.modelName].filter(Boolean))].join(" · ");
+  const source = obj.sourceApp === "Tekla" || obj.sourceApp === "Revit" ? obj.sourceApp : "";
+  return `<div class="tree-item${isSelected ? " selected" : ""}" data-uid="${escHtml(uid)}"
+    data-model-id="${escHtml(obj.modelId)}" data-object-id="${obj.id}">
+    <input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(name)}" ${isSelected ? "checked" : ""}>
+    <button type="button" class="tree-inspect-button" data-inspect-key="${escHtml(uid)}" data-inspect-anchor="${escHtml(uid)}">
+      <span class="tree-item-name" title="${escHtml(name)}">${escHtml(name)}</span>
+      ${metadata ? `<span class="tree-item-meta" title="${escHtml(metadata)}">${escHtml(metadata)}</span>` : ""}
+    </button>
+    ${source ? `<span class="tree-item-badge source-${source.toLowerCase()}">${source}</span>` : ""}
+  </div>`;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2812,7 +2835,7 @@ function renderAssemblyContainerTree(groupBy, objects) {
     // Container stats row (volume + area)
     html += `<div class="tree-items">`;
     // Children
-    html += renderScrollBlocks(children, (obj) => renderTreeItemHtml(obj, groupBy));
+    html += renderScrollBlocks(children, renderTreeItemHtml);
 
     html += `</div></div>`;
   }
@@ -2827,7 +2850,7 @@ function renderAssemblyContainerTree(groupBy, objects) {
         <button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>
         <span class="tree-group-name">Ngoài Assembly</span>
         <span class="tree-group-count">${orphans.length}</span>
-      </div><div class="tree-items">${renderScrollBlocks(orphans, (obj) => renderTreeItemHtml(obj, groupBy))}</div></div>`;
+      </div><div class="tree-items">${renderScrollBlocks(orphans, renderTreeItemHtml)}</div></div>`;
   }
   return html;
 }
@@ -2843,6 +2866,7 @@ function renderTree() {
     container.innerHTML = `<div class="placeholder"><p>${catalogObjects.length ? "Không có đối tượng khớp bộ lọc" : "Đang chờ mô hình 3D"}</p></div>`;
     document.getElementById("groups-count").textContent = "0 nhóm";
     indexTree(container);
+    window.dispatchEvent(new Event("panel-list-rendered"));
     return;
   }
 
@@ -2950,13 +2974,13 @@ function renderTree() {
         html += `<div class="tree-subitems">`;
 
         // Level 3: Children
-        html += renderScrollBlocks(children, (obj) => renderTreeItemHtml(obj, groupBy));
+        html += renderScrollBlocks(children, renderTreeItemHtml);
 
         html += `</div></div>`; // close tree-subitems + tree-subgroup
       }
 
       // Render direct children (not in any IfcElementAssembly container)
-      html += renderScrollBlocks(group.orphans, (obj) => renderTreeItemHtml(obj, groupBy));
+      html += renderScrollBlocks(group.orphans, renderTreeItemHtml);
 
       html += `</div></div>`; // close tree-items + tree-group
     }
@@ -2986,7 +3010,7 @@ function renderTree() {
       html += `</div>`;
       html += `<div class="tree-items">`;
 
-      html += renderScrollBlocks(items, (obj) => renderTreeItemHtml(obj, groupBy));
+      html += renderScrollBlocks(items, renderTreeItemHtml);
 
       html += `</div></div>`;
     }
@@ -2997,6 +3021,7 @@ function renderTree() {
   indexTree(container);
   const groupCount = container.querySelectorAll(".tree-group").length;
   document.getElementById("groups-count").textContent = `${groupCount.toLocaleString("vi-VN")} nhóm`;
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 const TREE_GROUP_SELECTORS = [".tree-group", ".tree-subgroup", ".tree-sub2group"];
@@ -3065,6 +3090,7 @@ function refreshTreeSelection(previous) {
 
 function handleTreeClick(event) {
   const target = event.target;
+  if (target.closest("[data-inspect-key]")) return;
   const item = target.closest(".tree-item");
   const groupCheckbox = target.closest(TREE_GROUP_CHECKBOXES);
   const header = target.closest(".tree-group-header, .tree-subgroup-header, .tree-sub2group-header");
@@ -3077,6 +3103,7 @@ function handleTreeClick(event) {
     if (!expanded) {
       for (const child of group.querySelectorAll(TREE_GROUPS)) setTreeGroupExpanded(child, false);
     }
+    window.dispatchEvent(new Event("panel-list-rendered"));
     return;
   }
 
@@ -3109,21 +3136,15 @@ function handleTreeClick(event) {
   else if (checkbox) checkbox.checked = selectedIds.has(item.dataset.uid);
 }
 
-function showTreeItemTooltip(event) {
-  const item = event.target.closest(".tree-item");
-  if (!item) return;
-  const name = item.querySelector(".tree-item-name");
-  const obj = catalogById.get(item.dataset.uid);
-  if (obj && !name.title) name.title = buildTooltip(obj);
-}
-
 function collapseAll() {
   for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, false);
   document.getElementById("object-tree").scrollTop = 0;
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function expandAll() {
   for (const group of treeGroupStates.keys()) setTreeGroupExpanded(group, true);
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function getGroupKey(obj, groupBy) {
@@ -3195,12 +3216,14 @@ function syncSelectionToViewer() {
 
 let isolationPending = false;
 function updateIsolationControls() {
+  document.getElementById("btn-clear-selection").disabled = !selectedIds.size;
   for (const id of ["btn-isolate", "btn-container-isolate"]) {
     const button = document.getElementById(id);
     if (!button) continue;
     button.textContent = isolateActive ? "Hiện lại toàn bộ" : "Chỉ hiện đã chọn";
     button.setAttribute("aria-pressed", String(isolateActive));
     button.disabled = isolationPending || (!isolateActive && !selectedIds.size);
+    button.hidden = !isolateActive && !selectedIds.size;
   }
 }
 
@@ -3244,57 +3267,6 @@ export async function toggleObjectIsolation() {
   }
 }
 
-// ── IFC Class Badge Mapping ──
-// Returns a short emoji+label badge for recognized IFC element types
-function getIfcClassBadge(ifcClass) {
-  if (!ifcClass) return null;
-  const cls = ifcClass.toLowerCase();
-  // Structural
-  if (cls.includes("ifcbeam")) return "🔩 Beam";
-  if (cls.includes("ifccolumn")) return "🏛️ Column";
-  if (cls.includes("ifcmember")) return "📏 Member";
-  if (cls.includes("ifcplate")) return "🔲 Plate";
-  if (cls.includes("ifcslab")) return "⬜ Slab";
-  if (cls.includes("ifcwall")) return "🧱 Wall";
-  if (cls.includes("ifcfooting")) return "🏗️ Footing";
-  if (cls.includes("ifcpile")) return "📍 Pile";
-  if (cls.includes("ifcrailing")) return "🚧 Railing";
-  if (cls.includes("ifcramp")) return "♿ Ramp";
-  if (cls.includes("ifcroof")) return "🏠 Roof";
-  if (cls.includes("ifcstair")) return "🪜 Stair";
-  if (cls.includes("ifcchimney")) return "🏭 Chimney";
-  // Architectural
-  if (cls.includes("ifcdoor")) return "🚪 Door";
-  if (cls.includes("ifcwindow")) return "🪟 Window";
-  if (cls.includes("ifccurtainwall")) return "🏢 CurtainWall";
-  if (cls.includes("ifccovering")) return "📦 Covering";
-  // Connections & Bearings
-  if (cls.includes("ifcbearing")) return "⚙️ Bearing";
-  if (cls.includes("ifctendon")) return "🔗 Tendon";
-  // Proxies & Parts
-  if (cls.includes("ifcbuildingelementpart")) return "🧩 Part";
-  if (cls.includes("ifcbuildingelementproxy")) return "📎 Proxy";
-  if (cls.includes("ifcvirtualelement")) return "👻 Virtual";
-  // Fasteners & Bolts
-  if (cls.includes("ifcbolt")) return "🔩 Bolt";
-  if (cls.includes("ifcmechanicalfastener")) return "⚙️ Fastener";
-  if (cls.includes("ifcdiscreteaccessory")) return "🔧 Accessory";
-  if (cls.includes("ifcfastener")) return "📌 Fastener";
-  // Assembly
-  if (cls.includes("ifcelementassembly")) return "🏗️ Assembly";
-  // Reinforcement
-  if (cls.includes("ifcreinforc")) return "🔗 Rebar";
-  // MEP
-  if (cls.includes("ifcpipesegment") || cls.includes("ifcpipefitting")) return "🔧 Pipe";
-  if (cls.includes("ifcductsegment") || cls.includes("ifcductfitting")) return "💨 Duct";
-  if (cls.includes("ifcflow")) return "💧 Flow";
-  // Civil
-  if (cls.includes("ifcbridge")) return "🌉 Bridge";
-  if (cls.includes("ifcroad")) return "🛣️ Road";
-  return null;
-}
-
-// ── Build a descriptive display name for tree items ──
 function getObjectDisplayName(obj) {
   let name = obj.name || "";
   if (!name || /^Object \d+$/.test(name)) {
@@ -3304,62 +3276,6 @@ function getObjectDisplayName(obj) {
     else name = `Object ${obj.id}`;
   }
   return name;
-}
-
-// ── Build a rich tooltip with all available info ──
-function buildTooltip(obj) {
-  const parts = [];
-  if (obj.name) parts.push(`Tên: ${obj.name}`);
-  if (obj.profile) parts.push(`Profile: ${obj.profile}`);
-  if (obj.referenceName) parts.push(`Reference: ${obj.referenceName}`);
-  if (obj.type) parts.push(`Type: ${obj.type}`);
-  if (obj.ifcClass) parts.push(`IFC Class: ${obj.ifcClass}`);
-
-  // Assembly container info — show which assembly this child belongs to
-  if (obj.assemblyName) parts.push(`🏗️ ASSEMBLY_NAME: ${obj.assemblyName}`);
-  if (obj.assemblyPos) {
-    parts.push(`📍 ASSEMBLY_POS: ${obj.assemblyPos}`);
-  }
-  if (obj.assemblyPosCode) {
-    parts.push(`🔖 ASSEMBLY_CODE: ${obj.assemblyPosCode}`);
-  }
-
-  // Assembly group stats (simplified - no O(n²) filter)
-  if (obj.assemblyPos) {
-    parts.push(`[🏗️ Nhóm: ${obj.assemblyPos}]`);
-  }
-
-  if (obj.material) parts.push(`Vật liệu: ${obj.material}`);
-  
-  // Physical properties — same format as Statistics tab
-  if (obj.volume > 0) parts.push(`V: ${obj.volume.toFixed(6)} m³`);
-  if (obj.area > 0) parts.push(`A: ${obj.area.toFixed(4)} m²`);
-  if (obj.weight > 0) {
-    let weightStr = `W: ${obj.weight >= 1000 ? (obj.weight / 1000).toFixed(2) + " tấn" : obj.weight.toFixed(2) + " kg"}`;
-    if (obj.weightSource === "ifc") {
-      weightStr += ` (từ IFC)`;
-    }
-    parts.push(weightStr);
-  }
-  if (obj.length > 0) parts.push(`L: ${obj.length.toFixed(3)} m`);
-  
-  // ── Tekla Bolt Properties (comprehensive) ──
-  if (obj.isTeklaBolt) {
-    parts.push(`[TEKLA BOLT]`);
-    if (obj.boltStandard) parts.push(`Standard: ${obj.boltStandard}`);
-    if (obj.boltFullName) parts.push(`Full Name: ${obj.boltFullName}`);
-    if (obj.boltType) parts.push(`Bolt Type: ${obj.boltType}`);
-    if (obj.boltSize) parts.push(`Size: ${obj.boltSize}`);
-    if (obj.boltLength) parts.push(`Length: ${obj.boltLength}`);
-    if (obj.boltGrade) parts.push(`Grade: ${obj.boltGrade}`);
-    if (obj.boltCount > 0) parts.push(`Bolt Count: ${obj.boltCount}`);
-    if (obj.washerType) parts.push(`Washer: ${obj.washerType}${obj.washerCount > 0 ? ` (x${obj.washerCount})` : ""}`);
-    if (obj.nutType) parts.push(`Nut: ${obj.nutType}${obj.nutCount > 0 ? ` (x${obj.nutCount})` : ""}`);
-    if (obj.boltCountersunk) parts.push(`Countersunk: Yes`);
-    if (obj.boltComments) parts.push(`Comments: ${obj.boltComments}`);
-  }
-  
-  return parts.join(" | ") || `Object ${obj.id}`;
 }
 
 // ── Handle TC Viewer selection → sync tree checkboxes + statistics ──
@@ -3467,7 +3383,6 @@ function handleViewerSelectionChanged(data) {
     selectedIds = matchedUids;
     refreshTreeSelection(prevSelectedUids);
     updateSummary();
-    notifySelectionChanged();
 
     const key = treeElements.has(targetUid) ? targetUid : [...matchedUids].find((uid) => treeElements.has(uid));
     const row = treeElements.get(key);
@@ -3477,6 +3392,7 @@ function handleViewerSelectionChanged(data) {
       }
       row.scrollIntoView({ block: "nearest" });
     }
+    notifySelectionChanged("viewer");
   } catch (e) {
     console.warn("[ObjectExplorer] Viewer selection sync error:", e);
   }
@@ -3571,12 +3487,15 @@ function updateSummary() {
     if (selStatsEl) {
       selStatsEl.innerHTML = statsHtml;
     }
-    if (statsRow) statsRow.style.display = "flex";
+    if (statsRow) statsRow.hidden = false;
   } else {
     if (selStatsEl) {
       selStatsEl.innerHTML = "";
     }
-    if (statsRow) statsRow.style.display = "none";
+    if (statsRow) {
+      statsRow.hidden = true;
+      statsRow.open = false;
+    }
   }
 }
 
@@ -3606,11 +3525,11 @@ function escHtml(str) {
 }
 
 // ── Notify statistics module of selection change ──
-function notifySelectionChanged() {
+function notifySelectionChanged(source = "panel") {
 
   window.dispatchEvent(
     new CustomEvent("selection-changed", {
-      detail: { selectedIds: Array.from(selectedIds), count: selectedIds.size },
+      detail: { selectedIds: Array.from(selectedIds), count: selectedIds.size, source },
     }),
   );
 }

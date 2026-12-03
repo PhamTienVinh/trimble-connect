@@ -47,6 +47,17 @@ test("merged metadata keeps unreturned property sets and fields without overwrit
   assert.deepEqual(readField({ propertySets: sets }, rawFieldKey("Custom", "Status")), ["Painted"]);
 });
 
+test("finds unaccented Vietnamese terms across object fields while keeping exact marks distinct", () => {
+  const records = [
+    { ...tekla, name: "Dầm biên · mái", partPos: "Đ-07" },
+    { ...revit, name: "Dầm biên · tầng", partPos: "D-07" },
+  ];
+  assert.deepEqual(filterObjects(records, "dam bien mai d-07", []).map(objectKey), ["tekla:7"]);
+  assert.deepEqual(filterObjects(records, "dam bien", [
+    { field: "partPos", operator: "eq", value: "D-07" },
+  ]).map(objectKey), ["revit:7"]);
+});
+
 test("camera projection rejects points behind the camera and layout preserves priority", () => {
   const camera = { position: { x: 0, y: 0, z: 0 }, lookAt: { x: 0, y: 0, z: -1 }, upDirection: { x: 0, y: 1, z: 0 }, projectionType: "ortho", orthoSize: 20 };
   const project = makeProjector(camera, 800, 400);

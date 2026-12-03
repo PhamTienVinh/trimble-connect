@@ -1,14 +1,15 @@
-// Owns the extension's 3D icons and the corresponding object details panel.
+// Owns the extension's 3D icons and the corresponding preview list.
 
 import {
   getAllObjects,
   getSelectedObjects,
   getSelectedIds,
   getFilteredObjects,
+  getObjectByKey,
   setObjectSelection,
 } from "./objectExplorer.js";
 import { onEvent } from "./main.js";
-import { buildFieldCatalog, FILTER_GROUPS, objectKey, readField } from "./objectCatalog.js";
+import { buildFieldCatalog, normalizeSearchText, objectKey, readField } from "./objectCatalog.js";
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
@@ -710,7 +711,7 @@ export function initLabelManager(api, viewer) {
     if (event.detail === "labels") openTab();
   });
   document.getElementById("label-preview-search").addEventListener("input", (event) => {
-    previewQuery = event.target.value.trim().toLocaleLowerCase("vi");
+    previewQuery = normalizeSearchText(event.target.value);
     renderPreviewList();
     document.getElementById("label-preview-list").scrollTop = 0;
   });
@@ -718,7 +719,7 @@ export function initLabelManager(api, viewer) {
     const button = event.target.closest("[data-label-index]");
     if (!button) return;
     const entry = targetObjects[Number(button.dataset.labelIndex)];
-    if (entry) selectLabelObject(entry.obj, true);
+    if (entry) selectLabelObject(entry.obj, true, button);
   });
   window.addEventListener("objects-scanned", () => {
     geometryCache.clear();
@@ -738,24 +739,25 @@ export function initLabelManager(api, viewer) {
     if (!select.value) select.value = currentLabelField = "smartName";
     if (focusedObject) {
       const key = objectKey(focusedObject);
-      focusedObject = getAllObjects().find((obj) => objectKey(obj) === key) || null;
-      renderObjectDetails();
+      focusedObject = getObjectByKey(key) || null;
     }
     if (labelsEnabled) applyLabels();
   });
   window.addEventListener("objects-filtered", () => {
     if (labelsEnabled && labelScope === "filtered") applyLabels();
   });
-  window.addEventListener("selection-changed", () => {
+  window.addEventListener("selection-changed", ({ detail }) => {
     if (!labelsEnabled) return;
     const selected = getSelectedIds();
-    if (selected.size === 1) {
-      focusedObject = getSelectedObjects()[0] || null;
-      updatePreviewFocus(true);
-      renderObjectDetails();
-    }
+    focusedObject = selected.size === 1 ? getSelectedObjects()[0] || null : null;
+    updatePreviewFocus(selected.size === 1 && detail.source === "viewer");
     if (labelScope === "selected") applyLabels();
     else if (labelDisplayMode === "adaptive") scheduleLabelRender();
+  });
+  window.addEventListener("inspection-changed", ({ detail }) => {
+    focusedObject = getObjectByKey(detail.key) || getSelectedObjects()[0] || null;
+    updatePreviewFocus();
+    if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
   });
   window.addEventListener("resize", () => { if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(); });
   window.addEventListener("objects-visibility-changed", () => { if (labelsEnabled && labelScope === "visible") applyLabels(); });
@@ -781,17 +783,17 @@ function handleIconPicked(event) {
   for (const pick of picks) {
     const entry = activeByIconId.get(Number(pick?.id ?? pick));
     if (entry) {
-      selectLabelObject(entry.obj, false);
+      selectLabelObject(entry.obj, true);
       break;
     }
   }
 }
 
-async function selectLabelObject(obj, zoom) {
+async function selectLabelObject(obj, zoom, trigger = null) {
   const key = objectKey(obj);
   focusedObject = obj;
   updatePreviewFocus(true);
-  renderObjectDetails();
+  window.dispatchEvent(new CustomEvent("object-inspected", { detail: { key, trigger } }));
   if (labelsEnabled && !paused) scheduleLabelRender(0);
   const selector = { modelObjectIds: [{ modelId: obj.modelId, objectRuntimeIds: [obj.id] }] };
   try {
@@ -1064,7 +1066,12 @@ async function reconcileLabels() {
     const priority = priorityEntries();
     function* candidates() {
       for (const key of priority.keys()) if (positioned.has(key)) yield positioned.get(key);
-      for (const entry of positioned.values()) if (!priority.has(entry.key)) yield entry;
+      for (const key of activeLabels.keys()) {
+        if (!priority.has(key) && positioned.has(key)) yield positioned.get(key);
+      }
+      for (const entry of positioned.values()) {
+        if (!priority.has(entry.key) && !activeLabels.has(entry.key)) yield entry;
+      }
     }
     const layout = placeLabels(candidates(), project, { width, height, size, limit: project ? labelLimit : Math.min(labelLimit, 16) });
     const desired = new Set(layout.map(({ key }) => key));
@@ -1130,8 +1137,10 @@ function showProgressBar(show, percent = 0) {
   if (!container || !fill) return;
 
   if (show) {
+    const value = Math.min(100, Math.max(0, percent));
     container.style.display = "block";
-    fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+    container.setAttribute("aria-valuenow", String(Math.round(value)));
+    fill.style.width = `${value}%`;
   } else {
     container.style.display = "none";
     fill.style.width = "0%";
@@ -1177,7 +1186,6 @@ export async function clearLabels() {
   pendingIcons.clear();
   renderFailures.clear();
   focusedObject = null;
-  renderObjectDetails();
   renderPreviewList();
   showStopButton(false);
   showProgressBar(false);
@@ -1857,9 +1865,11 @@ function updateUIState(count = 0, message = null, total = 0) {
 
 function matchingPreviewObjects() {
   if (!previewQuery) return targetObjects;
-  return targetObjects.filter(({ obj }) =>
-    [obj.name, obj.modelName, obj.ifcClass, obj.assemblyPos, obj.partPos, obj.id]
-      .join(" ").toLocaleLowerCase("vi").includes(previewQuery));
+  const terms = previewQuery.split(/\s+/);
+  return targetObjects.filter(({ obj }) => {
+    const text = normalizeSearchText([obj.name, obj.modelName, obj.ifcClass, obj.assemblyPos, obj.partPos, obj.id].join(" "));
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 function updatePreviewFocus(scroll = false) {
@@ -1891,49 +1901,14 @@ function renderPreviewList() {
     const subtitle = [obj.modelName, obj.ifcClass, text !== title && text, "#" + obj.id].filter(Boolean).join(" · ");
     const active = key === focusedKey;
     return '<button type="button" class="label-preview-item' + (active ? ' active-selected' : '') +
-      '" data-label-index="' + targetIndex.get(key) + '" aria-pressed="' + active + '">' +
+      '" data-label-index="' + targetIndex.get(key) + '" data-inspect-anchor="' + escapeHtml(key) + '" aria-pressed="' + active + '">' +
       '<strong title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</strong>' +
       '<span title="' + escapeHtml(subtitle) + '">' + escapeHtml(subtitle) + '</span></button>';
   });
   if (!matches.length && previewQuery) {
     list.innerHTML = '<p class="label-preview-empty">Không tìm thấy đối tượng khớp.</p>';
   }
-}
-
-function renderObjectDetails() {
-  const container = document.getElementById("label-object-details");
-  container.hidden = !focusedObject;
-  container.replaceChildren();
-  if (!focusedObject) return;
-  const obj = focusedObject;
-  const title = document.createElement("h3");
-  title.textContent = obj.name;
-  const identity = document.createElement("p");
-  identity.textContent = [obj.modelName, obj.ifcClass, "#" + obj.id].filter(Boolean).join(" · ");
-  container.append(title, identity);
-  const groups = FILTER_GROUPS.map(([name, fields]) => [name, fields.flatMap(([key, label]) =>
-    readField(obj, key).map((value) => [label, value]))]);
-  for (const set of obj.propertySets || []) {
-    const fields = (set.properties || []).filter((property) => property?.name)
-      .map((property) => [property.name, property.value ?? "—"]);
-    groups.push([set.name || "Thuộc tính chung", fields]);
-  }
-  for (const [name, fields] of groups) {
-    if (!fields.length) continue;
-    const group = document.createElement("details");
-    const heading = document.createElement("summary");
-    heading.textContent = name + " (" + fields.length + ")";
-    const values = document.createElement("dl");
-    for (const [label, value] of fields) {
-      const key = document.createElement("dt");
-      key.textContent = label;
-      const content = document.createElement("dd");
-      content.textContent = typeof value === "object" ? JSON.stringify(value) : String(value);
-      values.append(key, content);
-    }
-    group.append(heading, values);
-    container.append(group);
-  }
+  window.dispatchEvent(new Event("panel-list-rendered"));
 }
 
 function escapeHtml(str) {

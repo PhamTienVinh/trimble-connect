@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
-  "description": "Scroll through BIM objects, scoped quantities, and 3D labels with color-coded controls.",
-  "version": "1.3.0",
+  "description": "Inspect BIM objects, filter assemblies, review quantities, and manage 3D labels from one shared workspace.",
+  "version": "1.4.0",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
   "url": "https://phamtienvinh.github.io/trimble-connect/index.html"
 }
