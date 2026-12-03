@@ -12,11 +12,25 @@ const paths = {
   check: '<path d="m5 12 4 4L19 6"/>',
   sliders: '<path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  box: '<path d="M12 3 3.5 7.5v9L12 21l8.5-4.5v-9L12 3ZM3.5 7.5 12 12l8.5-4.5M12 12v9M7.75 5.25l8.5 4.5"/>',
+  select: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 2.5 2.5L16 9"/>',
+  eye: '<path d="M2 12s3.4-6 10-6 10 6 10 6-3.4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2"/>',
+  "eye-off": '<path d="m3 3 18 18M9.4 6.4A11 11 0 0 1 12 6c6.6 0 10 6 10 6a13 13 0 0 1-2.9 3.4M6.6 7.6A15 15 0 0 0 2 12s3.4 6 10 6a11 11 0 0 0 3.4-.5"/>',
+  pause: '<path d="M9 5H6v14h3zM18 5h-3v14h3z"/>',
+  fold: '<path d="m8 5 4 4 4-4m-8 14 4-4 4 4M5 12h14"/>',
+  unfold: '<path d="m8 8 4-4 4 4m-8 8 4 4 4-4M5 12h14"/>',
+  refresh: '<path d="M20 9a8 8 0 1 0 .2 5M20 4v5h-5"/>',
+  undo: '<path d="m8 6-5 5 5 5m-5-5h12a5 5 0 0 1 5 5v2"/>',
 };
 
 export function icon(name) {
   return '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths[name] + '</svg>';
+}
+
+export function setCommandText(button, text) {
+  const label = button.querySelector(".button-label-text") || button;
+  label.textContent = text;
 }
 
 export function initPanelChrome() {

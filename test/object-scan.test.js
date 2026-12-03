@@ -105,7 +105,11 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     const modelSize = 160;
     const catalogs = ["tekla", "revit"].map((modelId) => ({
       modelId,
-      objects: Array.from({ length: modelSize }, (_, id) => ({ id: id + 1, class: "IfcBeam", product: { name: modelId + " beam " + id } })),
+      objects: Array.from({ length: modelSize }, (_, id) => ({
+        id: id + 1,
+        class: id === 0 ? "IfcElementAssembly" : "IfcBeam",
+        product: { name: modelId + (id === 0 ? " assembly" : " beam " + id) },
+      })),
     }));
     const systemIcon = { id: 42 };
     const icons = new Map([[42, systemIcon]]);
@@ -137,6 +141,8 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     await explorer.scanObjects();
     assert.equal(explorer.getAllObjects().length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/data-uid=/g).length, modelSize * 2);
+    assert.equal(document.getElementById("object-tree").innerHTML.match(/class="tree-group tree-group-leaf"/g).length, 2,
+      "single-record assemblies appear once without a redundant group header");
     const labelManager = await server.ssrLoadModule("/src/labelManager.js");
     labelManager.initLabelManager({}, viewer);
     await labelManager.applyLabels();

@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
-  "description": "Inspect BIM objects, filter assemblies, review quantities, and manage 3D labels from one shared workspace.",
-  "version": "1.4.0",
+  "description": "Explore BIM models, compare quantities, and control 3D labels in a shared workspace.",
+  "version": "2.0.0",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
-  "url": "https://phamtienvinh.github.io/trimble-connect/index.html"
+  "url": "https://phamtienvinh.github.io/trimble-connect/index.html?v=2.0.0"
 }

@@ -8,7 +8,7 @@
 import { onEvent } from "./main.js";
 import { buildFieldCatalog, filterObjects, mergePropertySets, normalizeSearchText, objectKey } from "./objectCatalog.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
-import { icon } from "./panelIcons.js";
+import { icon, setCommandText } from "./panelIcons.js";
 
 // ── State ──
 let apiRef = null;
@@ -2539,7 +2539,9 @@ function applyObjectFilters() {
   filteredObjects = filterObjects(catalogObjects, query, filters);
   const selectResults = document.getElementById("select-filter-results");
   selectResults.disabled = filteredObjects.length === 0;
-  selectResults.textContent = filteredObjects.length ? "Chọn " + filteredObjects.length.toLocaleString("vi-VN") + " kết quả" : "Chọn kết quả";
+  const searchCount = filteredObjects.length.toLocaleString("vi-VN");
+  setCommandText(selectResults, filteredObjects.length ? "Chọn " + searchCount : "Chọn kết quả");
+  selectResults.setAttribute("aria-label", "Chọn " + searchCount + " kết quả lọc");
   updateSummary();
   renderTree();
   window.dispatchEvent(new CustomEvent("objects-filtered", { detail: filteredObjects }));
@@ -2572,17 +2574,6 @@ function getAssemblyFieldKeyForTree(groupBy) {
     case "assemblyPos": return "assemblyPos";
     case "assemblyPosCode": return "assemblyPosCode";
     default: return null;
-  }
-}
-
-// ── Get assembly group icon ──
-function getAssemblyGroupIcon(groupBy) {
-  switch (groupBy) {
-    case "assemblyName": return "🏗️";
-    case "assemblyPos": return "📍";
-    case "assemblyPosCode": return "🔖";
-    case "assemblyContainer": return "📦";
-    default: return "📦";
   }
 }
 
@@ -2748,16 +2739,21 @@ function buildAssemblyContainerGroupsForTree(objects, groupBy) {
 function renderTreeItemHtml(obj) {
   const uid = objectKey(obj);
   const isSelected = selectedIds.has(uid);
-  const name = getObjectDisplayName(obj);
+  const fullName = getObjectDisplayName(obj);
+  const nameWithId = fullName.match(/^(.+):([0-9]{4,})$/);
+  const name = nameWithId ? nameWithId[1] : fullName;
   const mark = obj.partPos || obj.revitMark || obj.assemblyPos;
-  const metadata = [...new Set([mark, obj.ifcClass, obj.modelName].filter(Boolean))].join(" · ");
+  const metadata = [...new Set([nameWithId && "#" + nameWithId[2], mark, obj.ifcClass, obj.modelName].filter(Boolean))].join(" · ");
   const source = obj.sourceApp === "Tekla" || obj.sourceApp === "Revit" ? obj.sourceApp : "";
   return `<div class="tree-item${isSelected ? " selected" : ""}" data-uid="${escHtml(uid)}"
     data-model-id="${escHtml(obj.modelId)}" data-object-id="${obj.id}">
-    <input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(name)}" ${isSelected ? "checked" : ""}>
+    <input type="checkbox" class="tree-item-checkbox" aria-label="Chọn ${escHtml(fullName)}" ${isSelected ? "checked" : ""}>
     <button type="button" class="tree-inspect-button" data-inspect-key="${escHtml(uid)}" data-inspect-anchor="${escHtml(uid)}">
-      <span class="tree-item-name" title="${escHtml(name)}">${escHtml(name)}</span>
+      <span class="tree-item-mark">${icon(obj.isAssemblyContainer ? "layers" : "box")}</span>
+      <span class="tree-item-lines">
+      <span class="tree-item-name" title="${escHtml(fullName)}">${escHtml(name)}</span>
       ${metadata ? `<span class="tree-item-meta" title="${escHtml(metadata)}">${escHtml(metadata)}</span>` : ""}
+      </span>
     </button>
     ${source ? `<span class="tree-item-badge source-${source.toLowerCase()}">${source}</span>` : ""}
   </div>`;
@@ -2768,7 +2764,7 @@ function renderTreeItemHtml(obj) {
 // Shows IfcElementAssembly containers as PRIMARY items with their OWN quantities.
 // Each container = 1 group in the tree, expandable to show children.
 // ══════════════════════════════════════════════════════════════════════════════
-function renderAssemblyContainerTree(groupBy, objects) {
+function renderAssemblyContainerTree(objects) {
   const containers = savedAssemblyContainers;
   const matched = new Set(objects.map(objectKey));
   const fmtW = (w) => w >= 1000 ? (w / 1000).toFixed(2) + " tấn" : w.toFixed(2) + " kg";
@@ -2796,11 +2792,14 @@ function renderAssemblyContainerTree(groupBy, objects) {
   for (const container of sortedContainers) {
     const containerKey = `${container.modelId}:${container.id}`;
     const children = containerChildrenLookup.get(containerKey) || [];
+    if (children.length === 1 && objectKey(children[0]) === containerKey) {
+      html += `<div class="tree-group tree-group-leaf" data-group="${escHtml(containerKey)}">${renderTreeItemHtml(container)}</div>`;
+      continue;
+    }
 
     // Container display info
     const displayName = container.assemblyPos || container.assemblyName || container.name || `Container ${container.id}`;
-    const assemblyNameLabel = container.assemblyName ? ` [${container.assemblyName}]` : "";
-    const posCodeLabel = container.assemblyPosCode ? ` {${container.assemblyPosCode}}` : "";
+    const heading = [...new Set([displayName, container.assemblyName, container.assemblyPosCode].filter(Boolean))].join(" · ");
     const containerWeight = container.weight || container.assemblyWeight || 0;
     const containerVolume = container.volume || 0;
     const containerArea = container.area || 0;
@@ -2824,8 +2823,8 @@ function renderAssemblyContainerTree(groupBy, objects) {
     html += `<div class="tree-group" data-group="${escHtml(containerKey)}">`;
     html += `<div class="tree-group-header" title="${escHtml(tooltip)}">`;
     html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn tất cả children" />`;
-    html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
-    html += `<span class="tree-group-name">📦 ${escHtml(displayName)}${escHtml(assemblyNameLabel)}${escHtml(posCodeLabel)}</span>`;
+    html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">${icon("chevron")}</button>`;
+    html += `<span class="tree-group-name" title="${escHtml(heading)}">${escHtml(heading)}</span>`;
     html += `<span class="tree-group-count">${children.length.toLocaleString("vi-VN")}</span>`;
     if (containerWeight > 0) {
       html += `<span class="tree-group-weight" title="Khối lượng Assembly Container">⚖️ ${fmtW(containerWeight)}</span>`;
@@ -2847,7 +2846,7 @@ function renderAssemblyContainerTree(groupBy, objects) {
     html += `<div class="tree-group" data-group="__orphans__">
       <div class="tree-group-header">
         <input type="checkbox" class="tree-group-checkbox" aria-label="Chọn đối tượng không thuộc Assembly" ${allChecked ? "checked" : ""} />
-        <button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>
+        <button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">${icon("chevron")}</button>
         <span class="tree-group-name">Ngoài Assembly</span>
         <span class="tree-group-count">${orphans.length}</span>
       </div><div class="tree-items">${renderScrollBlocks(orphans, renderTreeItemHtml)}</div></div>`;
@@ -2863,7 +2862,7 @@ function renderTree() {
   const treeObjects = filteredObjects;
   container.scrollTop = 0;
   if (!treeObjects.length) {
-    container.innerHTML = `<div class="placeholder"><p>${catalogObjects.length ? "Không có đối tượng khớp bộ lọc" : "Đang chờ mô hình 3D"}</p></div>`;
+    container.innerHTML = `<div class="placeholder"><span class="placeholder-icon">${icon(catalogObjects.length ? "search" : "box")}</span><p>${catalogObjects.length ? "Không có cấu kiện khớp bộ lọc" : "Đang chờ mô hình 3D"}</p></div>`;
     document.getElementById("groups-count").textContent = "0 nhóm";
     indexTree(container);
     window.dispatchEvent(new Event("panel-list-rendered"));
@@ -2883,7 +2882,7 @@ function renderTree() {
     // Each container shows its OWN weight/volume/area.
     // Expandable to see children inside.
     // ══════════════════════════════════════════════════════════════════════════
-    html = renderAssemblyContainerTree(groupBy, treeObjects);
+    html = renderAssemblyContainerTree(treeObjects);
   } else if (useAssemblyGrouping) {
     // ══════════════════════════════════════════════════════════════════════════
     // ── Assembly container grouping ──
@@ -2894,7 +2893,6 @@ function renderTree() {
     //     Direct children (not in IfcElementAssembly)
     // ══════════════════════════════════════════════════════════════════════════
     const assemblyGroups = buildAssemblyContainerGroupsForTree(treeObjects, groupBy);
-    const groupIcon = getAssemblyGroupIcon(groupBy);
     const sortedGroupKeys = Object.keys(assemblyGroups).sort();
 
     for (const groupKey of sortedGroupKeys) {
@@ -2935,8 +2933,8 @@ function renderTree() {
       html += `<div class="tree-group" data-group="${escHtml(groupKey)}">`;
       html += `<div class="tree-group-header">`;
       html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn nhóm" />`;
-      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
-      html += `<span class="tree-group-name">${groupIcon} ${escHtml(groupKey)}</span>`;
+      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">${icon("chevron")}</button>`;
+      html += `<span class="tree-group-name">${escHtml(groupKey)}</span>`;
       html += `<span class="tree-group-count">${allGroupItems.length}</span>`;
       html += `<span class="tree-group-weight" title="Tổng khối lượng nhóm">⚖️ ${weightLabel}</span>`;
       html += `</div>`;
@@ -2961,8 +2959,8 @@ function renderTree() {
         html += `<div class="tree-subgroup" data-subgroup="${escHtml(containerKey)}">`;
         html += `<div class="tree-subgroup-header">`;
         html += `<input type="checkbox" class="tree-subgroup-checkbox" ${containerAllChecked ? "checked" : ""} ${!containerAllChecked && containerSomeChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn container" />`;
-        html += `<button type="button" class="tree-subgroup-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
-        html += `<span class="tree-subgroup-name">📦 ${escHtml(containerName)}</span>`;
+        html += `<button type="button" class="tree-subgroup-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">${icon("chevron")}</button>`;
+        html += `<span class="tree-subgroup-name">${escHtml(containerName)}</span>`;
         html += `<span class="tree-subgroup-count">${children.length}</span>`;
         // Show assembly weight from container if available
         if (containerEntry.info && containerEntry.info.assemblyWeight > 0) {
@@ -3004,7 +3002,7 @@ function renderTree() {
       html += `<div class="tree-group" data-group="${escHtml(key)}">`;
       html += `<div class="tree-group-header">`;
       html += `<input type="checkbox" class="tree-group-checkbox" ${allChecked ? "checked" : ""} ${!allChecked && someChecked ? 'data-indeterminate="true"' : ""} title="Chọn/bỏ chọn nhóm" />`;
-      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">▼</button>`;
+      html += `<button type="button" class="tree-toggle" data-tree-disclosure aria-expanded="true" aria-label="Mở hoặc thu gọn nhóm">${icon("chevron")}</button>`;
       html += `<span class="tree-group-name">${escHtml(key)}</span>`;
       html += `<span class="tree-group-count">${items.length}</span>`;
       html += `</div>`;
@@ -3036,6 +3034,7 @@ function parentTreeGroup(element) {
 }
 
 function setTreeGroupExpanded(group, expanded) {
+  if (group.classList.contains("tree-group-leaf")) return;
   group.classList.toggle("collapsed", !expanded);
   group.firstElementChild?.querySelector("[data-tree-disclosure]")?.setAttribute("aria-expanded", String(expanded));
 }
@@ -3220,7 +3219,11 @@ function updateIsolationControls() {
   for (const id of ["btn-isolate", "btn-container-isolate"]) {
     const button = document.getElementById(id);
     if (!button) continue;
-    button.textContent = isolateActive ? "Hiện lại toàn bộ" : "Chỉ hiện đã chọn";
+    const label = isolateActive ? "Hiện lại toàn bộ" : "Chỉ hiện đã chọn";
+    setCommandText(button, label);
+    button.setAttribute("aria-label", label);
+    const short = button.querySelector(".button-label-short");
+    if (short) short.textContent = isolateActive ? "Hiện tất cả" : "Cô lập";
     button.setAttribute("aria-pressed", String(isolateActive));
     button.disabled = isolationPending || (!isolateActive && !selectedIds.size);
     button.hidden = !isolateActive && !selectedIds.size;
@@ -3455,10 +3458,10 @@ function updateSummary() {
 
   // Display total objects count (simple)
   document.getElementById("total-objects-count").textContent =
-    `${filteredObjects.length.toLocaleString("vi-VN")} đối tượng`;
+    `${filteredObjects.length.toLocaleString("vi-VN")} cấu kiện`;
 
   document.getElementById("selected-objects-count").textContent =
-    `${selectedIds.size} đã chọn`;
+    `${selectedIds.size.toLocaleString("vi-VN")} đã chọn`;
 
   // Calculate and display stats for selected objects
   const selStatsEl = document.getElementById("selected-stats");

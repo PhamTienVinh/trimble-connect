@@ -4,15 +4,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#F3F6FA" />
+  <meta name="theme-color" content="#172824" />
   <meta name="color-scheme" content="light" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>DDC Statistics</title>
   <meta name="description" content="Trimble Connect Extension - DDC Statistics" />
-  <script type="module" crossorigin src="./assets/index-CViL7GB8.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DmJfubCs.css">
+  <script type="module" crossorigin src="./assets/index-BCnG-xzQ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DeQDxUYz.css">
 </head>
 
 <body>
@@ -21,6 +21,7 @@
     <header id="app-header">
       <h1 id="app-title">
         <span class="brand-mark" data-icon="layers" aria-hidden="true"></span> DDC Statistics
+        <small id="app-version" class="app-version"></small>
       </h1>
       <div class="connection-actions">
         <div id="connection-status" class="status-badge disconnected" role="status">
@@ -48,7 +49,24 @@
     <div id="workspace-panels">
     <!-- Objects Tab -->
     <div id="tab-objects" class="tab-content active" role="tabpanel" aria-labelledby="tab-objects-btn">
-      <div class="card">
+      <div class="view-heading">
+        <h2>Khám phá mô hình</h2>
+        <div class="action-bar" id="objects-action-bar">
+          <button type="button" id="select-filter-results" class="action-btn button-primary" disabled><span data-icon="select" aria-hidden="true"></span><span class="button-label-text">Chọn kết quả</span></button>
+          <button id="btn-isolate" class="action-btn button-isolate" type="button" aria-label="Chỉ hiện đã chọn" aria-pressed="false" hidden disabled><span data-icon="eye" aria-hidden="true"></span><span class="button-label-text">Chỉ hiện đã chọn</span><span class="button-label-short" aria-hidden="true">Cô lập</span></button>
+          <details class="command-menu">
+            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thao tác</span></summary>
+            <div class="command-options">
+              <button id="btn-clear-selection" type="button" disabled><span data-icon="close" aria-hidden="true"></span>Bỏ chọn</button>
+              <button id="btn-collapse-all" type="button"><span data-icon="fold" aria-hidden="true"></span>Thu gọn nhóm</button>
+              <button id="btn-expand-all" type="button"><span data-icon="unfold" aria-hidden="true"></span>Mở rộng nhóm</button>
+              <button id="btn-refresh" type="button"><span data-icon="refresh" aria-hidden="true"></span>Quét lại mô hình</button>
+              <button id="btn-reset" type="button"><span data-icon="undo" aria-hidden="true"></span>Đặt lại vùng chọn và hiển thị</button>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="toolbar-surface">
         <!-- Search & Controls -->
         <div class="control-bar" id="objects-control-bar">
           <div class="search-wrapper" id="search-wrapper">
@@ -57,8 +75,7 @@
             <button id="search-clear-btn" type="button" class="icon-btn" data-icon="close" aria-label="Xóa tìm kiếm" title="Xóa tìm kiếm" style="display:none;"></button>
           </div>
           <div class="control-row">
-            <label for="group-by-select" class="control-label">Nhóm theo:</label>
-            <select id="group-by-select">
+            <select id="group-by-select" aria-label="Nhóm theo">
               <option value="assemblyContainer">Cụm lắp dựng</option>
               <option value="assemblyName">Tên Assembly</option>
               <option value="assemblyPos">Assembly Pos / Mark</option>
@@ -80,7 +97,7 @@
             </select>
           </div>
           <details class="object-filters">
-            <summary><span data-icon="filter" aria-hidden="true"></span> Lọc thuộc tính <span id="filter-count" class="small-count" hidden></span></summary>
+            <summary><span data-icon="filter" aria-hidden="true"></span> Lọc <span id="filter-count" class="small-count" hidden></span></summary>
             <input id="filter-field-search" type="search" aria-label="Tìm trường thuộc tính" placeholder="Tìm trường, bộ thuộc tính…" autocomplete="off" />
             <div id="object-filter-rows"></div>
             <div class="object-filter-actions">
@@ -91,28 +108,13 @@
           <div id="active-filter-chips" class="filter-chips" aria-label="Điều kiện đang áp dụng" hidden></div>
         </div>
 
-        <!-- Action Bar -->
-        <div class="action-bar" id="objects-action-bar">
-          <button type="button" id="select-filter-results" class="action-btn button-primary" disabled>Chọn kết quả</button>
-          <button id="btn-isolate" class="action-btn button-isolate" type="button" aria-pressed="false" hidden disabled>Chỉ hiện đã chọn</button>
-          <details class="command-menu">
-            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thêm thao tác</span></summary>
-            <div class="command-options">
-              <button id="btn-clear-selection" type="button" disabled>Bỏ chọn</button>
-              <button id="btn-collapse-all" type="button">Thu gọn nhóm</button>
-              <button id="btn-expand-all" type="button">Mở rộng nhóm</button>
-              <button id="btn-refresh" type="button">Quét lại mô hình</button>
-              <button id="btn-reset" type="button">Đặt lại vùng chọn và hiển thị</button>
-            </div>
-          </details>
-        </div>
       </div>
 
       <div class="card flex-1 tree-card">
         <!-- Stats Summary -->
         <div id="objects-summary" class="summary-bar">
           <div class="summary-row summary-counts">
-            <span id="total-objects-count" aria-live="polite">0 đối tượng</span>
+            <span id="total-objects-count" aria-live="polite">0 cấu kiện</span>
             <span id="selected-objects-count">0 đã chọn</span>
             <span id="groups-count">0 nhóm</span>
           </div>
@@ -126,7 +128,7 @@
         <!-- Object Tree -->
         <div id="object-tree" class="tree-container" tabindex="0" aria-label="Danh sách đối tượng">
           <div class="placeholder" id="tree-placeholder">
-            <div class="placeholder-icon">📦</div>
+            <span class="placeholder-icon" data-icon="box" aria-hidden="true"></span>
             <p>Mở mô hình 3D để bắt đầu.</p>
             <p class="placeholder-sub">Mở file IFC trong Trimble Connect 3D Viewer</p>
           </div>
@@ -142,6 +144,10 @@
 
 
     <section id="tab-statistics" class="tab-content" role="tabpanel" aria-labelledby="tab-statistics-btn">
+      <div class="view-heading">
+        <h2>Bảng định lượng</h2>
+        <button id="btn-export-scope" class="action-btn button-export" type="button" disabled><span data-icon="download" aria-hidden="true"></span><span class="button-label-text">Xuất Excel</span></button>
+      </div>
       <div class="statistics-toolbar">
         <div class="statistics-field">
           <label for="stats-filter-scope">Phạm vi</label>
@@ -173,7 +179,6 @@
             <option value="material">Vật liệu</option>
           </select>
         </div>
-        <button id="btn-export-scope" class="action-btn button-export" type="button" disabled><span data-icon="download" aria-hidden="true"></span><span class="button-label-text">Xuất Excel</span></button>
       </div>
 
       <section class="statistics-results" id="statistics-results" aria-label="Kết quả thống kê" data-mode="all">
@@ -183,6 +188,7 @@
           <span id="stats-group-count">0 nhóm</span>
           <span id="stats-selection-count" aria-live="polite" hidden></span>
         </div>
+        <div id="stats-metrics" class="stat-metrics" aria-label="Tổng định lượng" hidden></div>
         <div class="statistics-tools">
           <div class="statistics-search">
             <input id="stats-search" type="search" aria-label="Tìm nhóm hoặc cấu kiện" placeholder="Tìm nhóm, tên, mã hoặc mô hình…" autocomplete="off" />
@@ -199,7 +205,7 @@
           <table id="stats-table" role="table" aria-label="Định lượng theo nhóm" hidden>
             <thead role="rowgroup">
               <tr role="row">
-                <th scope="col" role="columnheader">Nhóm / đối tượng</th>
+              <th scope="col" role="columnheader">Nhóm / cấu kiện</th>
                 <th scope="col" role="columnheader">Số lượng</th>
                 <th scope="col" role="columnheader">Thể tích <span>m³</span></th>
                 <th scope="col" role="columnheader">Diện tích <span>m²</span></th>
@@ -207,7 +213,6 @@
               </tr>
             </thead>
             <tbody id="stats-table-body" role="rowgroup"></tbody>
-            <tfoot id="stats-table-footer" role="rowgroup"></tfoot>
           </table>
           <p class="statistics-empty" id="stats-placeholder" role="status">Mở mô hình 3D để xem thống kê.</p>
         </div>
@@ -219,7 +224,22 @@
 
     <!-- Labels Tab -->
     <div id="tab-labels" class="tab-content" role="tabpanel" aria-labelledby="tab-labels-btn">
-      <div class="card">
+      <div class="view-heading">
+        <h2>Nhãn trên mô hình</h2>
+        <div class="action-bar" id="labels-action-bar">
+          <button id="btn-show-labels" class="action-btn button-label" type="button"><span data-icon="tag" aria-hidden="true"></span><span class="button-label-text">Hiện nhãn</span></button>
+          <button id="btn-stop-labels" class="action-btn button-isolate" type="button" style="display:none;"><span data-icon="pause" aria-hidden="true"></span>Tạm dừng</button>
+          <button id="btn-toggle-labels" class="action-btn button-label-secondary" type="button" hidden><span data-icon="eye-off" aria-hidden="true"></span>Ẩn nhãn</button>
+          <details class="command-menu">
+            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thao tác</span></summary>
+            <div class="command-options">
+              <button id="btn-refresh-labels" type="button" title="Đọc lại vị trí và cập nhật nhãn" hidden><span data-icon="refresh" aria-hidden="true"></span>Cập nhật nhãn</button>
+              <button id="btn-reset-3d-model" type="button"><span data-icon="undo" aria-hidden="true"></span>Khôi phục góc nhìn</button>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="toolbar-surface">
         <!-- Label Controls -->
         <div class="control-bar" id="labels-control-bar">
           <div class="control-row">
@@ -242,7 +262,7 @@
           <div class="label-custom-accordion" id="label-custom-accordion">
             <button type="button" class="label-custom-header" id="label-custom-header" aria-expanded="false" aria-controls="label-custom-body">
               <span class="label-custom-title"><span data-icon="sliders" aria-hidden="true"></span> Cài đặt nhãn</span>
-              <span class="label-custom-toggle-icon" id="label-custom-toggle-icon" aria-hidden="true">▼</span>
+              <span class="label-custom-toggle-icon" data-icon="chevron" aria-hidden="true"></span>
             </button>
 
             <div class="label-custom-body" id="label-custom-body">
@@ -372,7 +392,7 @@
               <!-- Sliders: Font size & Scale -->
               <div class="config-row-slider">
                 <div class="slider-header">
-                  <span class="config-label">Cỡ chữ:</span>
+                  <label for="cfg-font-size" class="config-label">Cỡ chữ</label>
                   <span class="slider-val" id="cfg-font-size-val">16px</span>
                 </div>
                 <input type="range" id="cfg-font-size" min="11" max="28" step="1" value="16" class="config-slider" />
@@ -380,7 +400,7 @@
 
               <div class="config-row-slider">
                 <div class="slider-header">
-                  <span class="config-label">Độ to nhỏ (Scale):</span>
+                  <label for="cfg-scale" class="config-label">Tỷ lệ hiển thị</label>
                   <span class="slider-val" id="cfg-scale-val">1.15x</span>
                 </div>
                 <input type="range" id="cfg-scale" min="0.7" max="2.5" step="0.05" value="1.15" class="config-slider" />
@@ -448,15 +468,15 @@
                 </label>
                 <label class="config-chk-label">
                   <input type="checkbox" id="cfg-category-prefix" checked />
-                  <span>🏷️ Thêm tiền tố loại ([DẦM], [CỘT], [BẢN MÃ])</span>
+                  <span>Thêm loại cấu kiện vào đầu nhãn</span>
                 </label>
                 <label class="config-chk-label">
                   <input type="checkbox" id="cfg-click-to-select" checked />
-                  <span>🎯 Nhấp nhãn trên 3D để chọn &amp; sáng cấu kiện</span>
+                  <span>Chọn cấu kiện khi bấm nhãn trong Viewer</span>
                 </label>
                 <label class="config-chk-label">
                   <input type="checkbox" id="cfg-show-icon" checked />
-                  <span>Hiện biểu tượng icon trên thẻ</span>
+                  <span>Hiện biểu tượng trên nhãn</span>
                 </label>
                 <label class="config-chk-label">
                   <input type="checkbox" id="cfg-has-shadow" checked />
@@ -474,26 +494,13 @@
 
               <div class="config-actions">
                 <button type="button" id="btn-reset-label-style" class="btn-subtle" title="Khôi phục cài đặt mặc định">
-                  <span>↺</span> Mặc định
+                  <span data-icon="undo" aria-hidden="true"></span> Mặc định
                 </button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Label Action Bar -->
-        <div class="action-bar" id="labels-action-bar">
-          <button id="btn-show-labels" class="action-btn button-label" type="button">Hiện nhãn</button>
-          <button id="btn-stop-labels" class="action-btn button-isolate" type="button" style="display:none;">Tạm dừng</button>
-          <button id="btn-toggle-labels" class="action-btn button-label-secondary" type="button" hidden>Ẩn nhãn</button>
-          <details class="command-menu">
-            <summary title="Thêm thao tác" aria-label="Thêm thao tác"><span data-icon="more" aria-hidden="true"></span><span class="command-label">Thêm thao tác</span></summary>
-            <div class="command-options">
-              <button id="btn-refresh-labels" type="button" title="Đọc lại vị trí và cập nhật nhãn" hidden>Cập nhật nhãn</button>
-              <button id="btn-reset-3d-model" type="button">Khôi phục góc nhìn</button>
-            </div>
-          </details>
-        </div>
       </div>
 
       <!-- Label Status & Info -->

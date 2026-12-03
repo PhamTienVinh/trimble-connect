@@ -6,8 +6,8 @@
  */
 
 import { connect } from "trimble-connect-workspace-api";
+import { version } from "../package.json";
 import "./fonts/be-vietnam-pro.css";
-import "./styles.css";
 import "./panel.css";
 import { initObjectExplorer } from "./objectExplorer.js";
 import { initSteelStatistics } from "./steelStatistics.js";
@@ -86,6 +86,7 @@ async function init() {
   console.log("[TC Extension] Initializing...");
   initTabs();
   initPanelChrome();
+  document.getElementById("app-version").textContent = "v" + version;
   const retryConnection = document.getElementById("btn-retry-connect");
   retryConnection.addEventListener("click", () => window.location.reload());
 

@@ -72,14 +72,14 @@ function renderFields(rows) {
 
 export function initObjectInspector(viewer) {
   const dock = document.getElementById("inspector-dock");
-  const wide = matchMedia("(min-width: 840px)");
+  const wide = matchMedia("(min-width: 700px)");
   const panel = document.createElement("section");
   panel.id = "object-inspector";
   panel.className = "object-inspector";
   panel.setAttribute("aria-labelledby", "inspector-title");
   panel.innerHTML = `
     <header class="inspector-header">
-      <span class="inspector-label">Thuộc tính cấu kiện</span>
+      <span class="inspector-label">${icon("box")} Thuộc tính cấu kiện</span>
       <button type="button" class="panel-icon-button" data-inspector-close aria-label="Đóng thuộc tính" title="Đóng thuộc tính">${icon("close")}</button>
       <h2 id="inspector-title" tabindex="-1"></h2>
       <p class="inspector-identity"></p>

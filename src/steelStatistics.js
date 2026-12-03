@@ -92,13 +92,18 @@ function getStatistics() {
 function updateStatistics() {
   if (!byId("tab-statistics").classList.contains("active")) return;
   result = getStatistics();
-  const { rows, groups, missing } = result;
+  const { rows, groups, missing, totals } = result;
   const scope = byId("stats-filter-scope").value;
   const searched = Boolean(byId("stats-search").value.trim());
   if (searched && groups.length === 1 && !opened.has(groups[0].key)) {
     opened.set(groups[0].key, observer ? SCROLL_BATCH : groups[0].rows.length);
   }
   byId("stats-result-count").textContent = integer.format(rows.length) + " đối tượng";
+  const metrics = byId("stats-metrics");
+  metrics.hidden = !rows.length;
+  metrics.innerHTML = rows.length ? QUANTITIES.map(({ label, unit, gross, net, digits }) =>
+    '<div class="stat-overview-metric"><div class="stat-overview-label">' + label + ' <span>' + unit + '</span></div>' +
+    metricLine(totals, "Gross", gross, digits) + metricLine(totals, "Net", net, digits) + '</div>').join("") : "";
   byId("stats-scope-caption").textContent = byId("stats-filter-scope").selectedOptions[0]?.textContent || "";
   byId("stats-group-count").textContent = integer.format(groups.length) + " nhóm";
   byId("stats-quantity-status").textContent = missing
@@ -115,16 +120,15 @@ function updateStatistics() {
   renderTable();
 }
 
+function metricLine(row, variant, key, digits) {
+  const value = row.isAssemblyContainer ? "—" : format.get(digits).format(row[key] || 0);
+  return '<span class="metric-line" data-variant="' + variant + '"><small>' + variant + '</small><span>' + value + '</span></span>';
+}
+
 function metricCells(row) {
-  return QUANTITIES.map(({ label, unit, gross, net, digits }) => {
-    const number = format.get(digits);
-    const value = (variant, key) => row.isAssemblyContainer
-      ? '<span class="metric-line" data-variant="' + variant + '">—</span>'
-      : '<span class="metric-line" data-variant="' + variant + '"><small>' + variant + '</small><span>' +
-        number.format(row[key] || 0) + '</span></span>';
-    return '<td role="cell" class="stat-metric"><span class="compact-metric-title">' + label + " · " + unit + '</span>' +
-      value("Gross", gross) + value("Net", net) + '</td>';
-  }).join("");
+  return QUANTITIES.map(({ label, unit, gross, net, digits }) =>
+    '<td role="cell" class="stat-metric"><span class="compact-metric-title">' + label + " · " + unit + '</span>' +
+    metricLine(row, "Gross", gross, digits) + metricLine(row, "Net", net, digits) + '</td>').join("");
 }
 
 function countCell(count, heading = false) {
@@ -173,14 +177,11 @@ function observeScrollMarkers() {
 }
 
 function renderTable() {
-  const { groups, rows, totals } = result;
+  const { groups } = result;
   observer?.disconnect();
   const shown = observer ? Math.min(groupLimit, groups.length) : groups.length;
   byId("stats-table-body").innerHTML = groups.slice(0, shown).map(groupHtml).join("") +
     (shown < groups.length ? scrollMarker('data-scroll-groups data-next-index="' + shown + '"') : "");
-  byId("stats-table-footer").innerHTML = rows.length
-    ? '<tr role="row"><th scope="row" role="rowheader">Tổng cộng</th>' + countCell(rows.length) + metricCells(totals) + '</tr>'
-    : "";
   updateSelectionControls();
   observeScrollMarkers();
   window.dispatchEvent(new Event("panel-list-rendered"));
@@ -252,7 +253,7 @@ function updateSelectionControls() {
   const selected = getSelectedIds();
   const inScope = result.rows.reduce((count, row) => count + Number(selected.has(objectKey(row))), 0);
   const display = byId("stats-selection-count");
-  display.hidden = inScope === 0;
+  display.hidden = inScope === 0 || byId("stats-filter-scope").value === "selected";
   display.textContent = integer.format(inScope) + " đã chọn";
   for (const checkbox of byId("stats-table-body").querySelectorAll(".stat-checkbox")) {
     const rows = rowsForCheckbox(checkbox);

@@ -13,6 +13,7 @@ import { buildFieldCatalog, normalizeSearchText, objectKey, readField } from "./
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
+import { icon, setCommandText } from "./panelIcons.js";
 
 
 let viewerRef = null;
@@ -1158,7 +1159,7 @@ function showStopButton(show) {
   if (stopBtn) stopBtn.style.display = show ? "inline-flex" : "none";
   if (showBtn) {
     showBtn.style.display = !labelsEnabled || paused ? "inline-flex" : "none";
-    showBtn.textContent = paused ? "Tiếp tục" : "Hiện nhãn";
+    setCommandText(showBtn, paused ? "Tiếp tục" : "Hiện nhãn");
   }
   if (toggleBtn) toggleBtn.hidden = !labelsEnabled;
   if (refreshBtn) refreshBtn.hidden = !labelsEnabled;
@@ -1471,15 +1472,11 @@ function bindCustomizationControls() {
   // Accordion toggle
   const accordionHeader = document.getElementById("label-custom-header");
   const accordionBody = document.getElementById("label-custom-body");
-  const accordionIcon = document.getElementById("label-custom-toggle-icon");
 
   if (accordionHeader && accordionBody) {
     accordionHeader.addEventListener("click", () => {
       const isExpanded = accordionBody.classList.toggle("open");
       accordionHeader.setAttribute("aria-expanded", String(isExpanded));
-      if (accordionIcon) {
-        accordionIcon.textContent = isExpanded ? "▲" : "▼";
-      }
     });
   }
 
@@ -1902,8 +1899,9 @@ function renderPreviewList() {
     const active = key === focusedKey;
     return '<button type="button" class="label-preview-item' + (active ? ' active-selected' : '') +
       '" data-label-index="' + targetIndex.get(key) + '" data-inspect-anchor="' + escapeHtml(key) + '" aria-pressed="' + active + '">' +
+      '<span class="label-row-mark">' + icon("tag") + '</span><span class="label-row-lines">' +
       '<strong title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</strong>' +
-      '<span title="' + escapeHtml(subtitle) + '">' + escapeHtml(subtitle) + '</span></button>';
+      '<span title="' + escapeHtml(subtitle) + '">' + escapeHtml(subtitle) + '</span></span>' + icon("chevron") + '</button>';
   });
   if (!matches.length && previewQuery) {
     list.innerHTML = '<p class="label-preview-empty">Không tìm thấy đối tượng khớp.</p>';

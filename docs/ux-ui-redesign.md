@@ -1,5 +1,13 @@
 # Thiết kế lại trải nghiệm DDC Statistics
 
+## Bản 2.0.0
+
+- [x] Thay hệ giao diện cho Đối tượng, Thống kê, Nhãn 3D và khung thuộc tính. Dùng chung một stylesheet và bộ nút, viền focus, trạng thái hover và nhấn. Hiện phiên bản ngay trên thanh tiêu đề.
+- [x] Dành một dòng cho cụm chỉ có bản ghi Assembly. Tách mã cuối trong tên IFC dạng `Tên:123456` xuống dòng thông tin để dễ phân biệt các cấu kiện trùng phần tên.
+- [x] Đưa tổng thể tích, diện tích và khối lượng lên đầu Thống kê. Tách nút hiện nhãn, phạm vi và cài đặt khỏi danh sách nhãn.
+- [x] Tách build và deploy trên GitHub Actions. Bước phát hành nhận đúng artifact đã tải lên, manifest trỏ đến URL kèm phiên bản.
+- [ ] Đối chiếu giao diện và dữ liệu trên dự án Trimble Connect thật.
+
 Ngày 03/12/2026 · Bản cơ sở 1.3.0 · Bản triển khai 1.4.0
 
 Đã kiểm thử bản triển khai trong Chrome với panel 320, 360, 550, 730 và 840 px. Bộ dữ liệu Đối tượng có 3.136 bản ghi từ hai mô hình giả lập. Bộ dữ liệu Thống kê và Nhãn 3D có 244 bản ghi. Dự án Trimble Connect thật và các phép đo hiệu năng lặp lại nằm trong phiên nghiệm thu.
