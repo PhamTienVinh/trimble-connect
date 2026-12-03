@@ -59,6 +59,7 @@ function initTabs() {
       tabContents.forEach((c) => c.classList.remove("active"));
       btn.classList.add("active");
       document.getElementById(`tab-${tabId}`).classList.add("active");
+      window.dispatchEvent(new CustomEvent("tab-changed", { detail: tabId }));
     });
   });
 }
@@ -84,7 +85,6 @@ async function init() {
     api = await connect(
       window.parent,
       (event, data) => {
-        console.log("[TC Event]", event, data);
         dispatchEvent(event, data);
       },
       15000 // 15 second timeout

@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
-  "description": "Search, filter and highlight 3D objects by name/assembly. Export volume & steel weight statistics to Excel.",
-  "version": "1.0.0",
+  "description": "Filter Tekla and Revit objects by assembly and model properties, inspect 3D labels, and export scoped statistics.",
+  "version": "1.1.0",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
   "url": "https://phamtienvinh.github.io/trimble-connect/index.html"
 }

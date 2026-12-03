@@ -9,7 +9,7 @@
  * - Theo Object Type / Profile / IFC Class / Vật liệu / Group / Tên / Reference
  */
 
-import * as XLSX from "xlsx-js-style";
+import XLSX from "xlsx-js-style";
 
 // ── Red pastel color styles ──
 const border_thin = {
@@ -52,7 +52,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     return;
   }
 
-  const { modelNames = [], savedContainers = [], getChildrenFn } = options;
+  const { modelNames = [], savedContainers = [], getChildrenFn,
+    scopeLabel = selectedOnly ? "Đã chọn" : "Toàn bộ dự án" } = options;
 
   const wb = XLSX.utils.book_new();
   const now = new Date();
@@ -62,7 +63,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   // ══════════════════════════════════════════════════════════════════════════
   // ── Sheet 1: Tổng hợp (Grouped by current filter) ──
   // ══════════════════════════════════════════════════════════════════════════
-  const groups = {};
+  const groups = Object.create(null);
   for (const obj of data) {
     const key = getGroupKey(obj, groupBy) || "(Không xác định)";
     if (!groups[key]) {
@@ -80,7 +81,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   const summaryHeader = [
     ["BÁO CÁO THỐNG KÊ ĐỐI TƯỢNG IFC"],
     [`Ngày xuất: ${dateStr} ${timeStr}`],
-    [`Chế độ: ${selectedOnly ? "Đã chọn" : "Toàn bộ dự án"}`],
+    [`Chế độ: ${scopeLabel}`],
     [`Nhóm theo: ${getGroupLabel(groupBy)}`],
     [`Tổng số đối tượng: ${data.length}`],
     [],
@@ -135,7 +136,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   // ══════════════════════════════════════════════════════════════════════════
   const detailHeader = [
     ["CHI TIẾT ĐỐI TƯỢNG IFC"],
-    [`Ngày xuất: ${dateStr} | ${selectedOnly ? "Đã chọn" : "Toàn bộ"} | ${data.length} đối tượng`],
+    [`Ngày xuất: ${dateStr} | ${scopeLabel} | ${data.length} đối tượng`],
     [],
     [
       "STT", "Tên", "Profile", "Reference", "IFC Class", "Object Type",
@@ -144,6 +145,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)",
       "Bolt Standard", "Bolt Size", "Bolt Length", "Bolt Grade",
       "Bolt Count", "Nut Type", "Nut Count", "Washer Type", "Washer Count",
+      "Model", "Runtime ID", "Phần mềm nguồn", "Trạng thái thuộc tính", "Part Pos",
+      "Revit Category", "Revit Family", "Revit Type", "Tầng", "Workset", "Phase", "Revit Assembly Code", "Nguồn khối lượng",
     ],
   ];
 
@@ -196,6 +199,9 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       obj.boltLength || "", obj.boltGrade || "",
       obj.boltCount || "", obj.nutType || "", obj.nutCount || "",
       obj.washerType || "", obj.washerCount || "",
+      obj.modelName || obj.modelId, obj.id, obj.sourceApp, obj.metadataStatus, obj.partPos,
+      obj.revitCategory, obj.revitFamily, obj.revitType, obj.level, obj.revitWorkset, obj.revitPhase || obj.phase,
+      obj.classification, obj.isAssemblyContainer ? "Tổng hợp Assembly" : obj.weightSource || "",
     ]);
   }
 
@@ -212,8 +218,10 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 },
     { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
     { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 10 },
+    { wch: 25 }, { wch: 14 }, { wch: 20 }, { wch: 23 }, { wch: 16 },
+    { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 22 },
   ];
-  const colCount = 25;
+  const colCount = detailHeader[3].length - 1;
   const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: colCount } }];
   for (const rowIdx of mergeRows) {
     merges.push({ s: { r: rowIdx, c: 0 }, e: { r: rowIdx, c: colCount } });
@@ -404,13 +412,13 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       ["Assembly Code", "Assembly Name", "Assembly Pos", "Tên", "Profile", "IFC Class", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
     ];
 
-    const codeMap = {};
+    const codeMap = Object.create(null);
     for (const obj of data) {
       const code = obj.assemblyPosCode || "(Không có Code)";
       const name = obj.assemblyName || obj.assembly || "(Không có Name)";
       const pos = obj.assemblyPos || "(Không có Pos)";
-      if (!codeMap[code]) codeMap[code] = {};
-      if (!codeMap[code][name]) codeMap[code][name] = {};
+      if (!codeMap[code]) codeMap[code] = Object.create(null);
+      if (!codeMap[code][name]) codeMap[code][name] = Object.create(null);
       if (!codeMap[code][name][pos]) codeMap[code][name][pos] = [];
       codeMap[code][name][pos].push(obj);
     }
@@ -512,7 +520,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
 }
 
 function createGroupSheet(data, groupBy, label) {
-  const groups = {};
+  const groups = Object.create(null);
   for (const obj of data) {
     const key = getGroupKey(obj, groupBy) || "(Không xác định)";
     if (!groups[key]) {
@@ -565,6 +573,9 @@ function createGroupSheet(data, groupBy, label) {
 
 function getGroupKey(obj, groupBy) {
   switch (groupBy) {
+    case "assemblyName": case "assemblyPos": case "assemblyPosCode": case "partPos":
+    case "sourceApp": case "modelName": case "level": case "revitCategory": case "revitFamily":
+      return obj[groupBy] || "(Không xác định)";
     case "assemblyContainer": return obj.assemblyName || obj.assembly || "(Không xác định)";
     case "name": return obj.name;
     case "group": return obj.group;
@@ -579,6 +590,15 @@ function getGroupKey(obj, groupBy) {
 
 function getGroupLabel(groupBy) {
   switch (groupBy) {
+    case "assemblyName": return "Assembly Name";
+    case "assemblyPos": return "Assembly Pos";
+    case "assemblyPosCode": return "Assembly Position Code";
+    case "partPos": return "Part Pos";
+    case "sourceApp": return "Phần mềm nguồn";
+    case "modelName": return "Model";
+    case "level": return "Tầng";
+    case "revitCategory": return "Revit Category";
+    case "revitFamily": return "Revit Family";
     case "assemblyContainer": return "Assembly Container";
     case "name": return "Tên";
     case "group": return "Group";

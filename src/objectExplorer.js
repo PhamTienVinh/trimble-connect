@@ -6,12 +6,21 @@
  */
 
 import { onEvent } from "./main.js";
+import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey } from "./objectCatalog.js";
 
 // ── State ──
 let apiRef = null;
 let viewerRef = null;
 let allObjects = []; // { id, modelId, name, assembly, group, type, material, volume, weight, area, length, profile, class }
 let filteredObjects = [];
+let catalogObjects = [];
+let catalogById = new Map();
+let scanInProgress = null;
+let scanAgain = false;
+let incompleteModels = new Set();
+let filterGroups = buildFieldCatalog([]);
+let treePage = 0;
+const TREE_PAGE_SIZE = 240;
 let selectedIds = new Set(); // Set of "modelId:objectId"
 // Assembly hierarchy maps (built during scan)
 let assemblyMembershipMap = new Map(); // "modelId:objectId" -> "modelId:assemblyParentId"
@@ -29,6 +38,8 @@ let lastClickedSubgroupEl = null; // for Shift+click range selection on subgroup
 let lastSubgroupClickAction = "select"; // "select" or "deselect" — for subgroup Shift range
 let lastClickedSub2groupEl = null; // for Shift+click range selection on sub2group headers
 let lastSub2groupClickAction = "select"; // "select" or "deselect" — for sub2group Shift range
+let selectionSyncQueue = Promise.resolve();
+let selectionSyncVersion = 0;
 let isSyncingFromViewer = false; // flag to prevent re-entry during sync
 let lastViewerSelectionKey = ""; // dedup key for polling
 let selectionFromPanel = false; // true when selection originates from panel click
@@ -127,6 +138,7 @@ export function initObjectExplorer(api, viewer) {
   // Listen for model state changes
   onEvent("viewer.onModelStateChanged", () => {
     console.log("[ObjectExplorer] Model state changed, scanning...");
+    scanAgain = Boolean(scanInProgress);
     scanObjects();
   });
 
@@ -134,10 +146,6 @@ export function initObjectExplorer(api, viewer) {
   onEvent("viewer.onSelectionChanged", (data) => {
     // Skip echo events from our own setSelection calls
     if (isSyncingFromViewer) return;
-    console.log(
-      "[ObjectExplorer] onSelectionChanged event:",
-      JSON.stringify(data).substring(0, 500),
-    );
     handleViewerSelectionChanged(data);
   });
 
@@ -164,6 +172,31 @@ export function initObjectExplorer(api, viewer) {
   if (searchClearBtn) {
     searchClearBtn.addEventListener("click", clearSearch);
   }
+  document.getElementById("objects-prev-page").addEventListener("click", () => {
+    treePage--;
+    shouldScrollToTop = true;
+    renderTree();
+  });
+  document.getElementById("objects-next-page").addEventListener("click", () => {
+    treePage++;
+    shouldScrollToTop = true;
+    renderTree();
+  });
+  document.getElementById("add-object-filter").addEventListener("click", () => addFilterRow());
+  document.getElementById("clear-object-filters").addEventListener("click", () => {
+    document.getElementById("object-filter-rows").replaceChildren();
+    clearSearch();
+  });
+  document.getElementById("select-filter-results").addEventListener("click", () => {
+    applyObjectFilters();
+    pushSelectionState();
+    selectedIds = new Set(filteredObjects.map(objectKey));
+    selectionFromPanel = true;
+    updateSummary();
+    renderTree();
+    notifySelectionChanged();
+    syncSelectionToViewer();
+  });
   
   const groupBySelect = document.getElementById("group-by-select");
   if (groupBySelect) {
@@ -205,7 +238,7 @@ export function initObjectExplorer(api, viewer) {
 
 // ── Export data for statistics module ──
 export function getAllObjects() {
-  return allObjects;
+  return catalogObjects;
 }
 export function getFilteredObjects() {
   return filteredObjects;
@@ -214,8 +247,7 @@ export function getSelectedIds() {
   return selectedIds;
 }
 export function getSelectedObjects() {
-  if (selectedIds.size === 0) return [];
-  return allObjects.filter((o) => selectedIds.has(`${o.modelId}:${o.id}`));
+  return [...selectedIds].map((key) => catalogById.get(key)).filter(Boolean);
 }
 export function getSavedAssemblyContainers() {
   return savedAssemblyContainers;
@@ -279,7 +311,7 @@ export function getAssemblyChildren(modelId, containerId) {
   const children = [];
   for (const childId of childIds) {
     const key = `${modelId}:${childId}`;
-    const obj = allObjects.find(o => `${o.modelId}:${o.id}` === key);
+    const obj = catalogById.get(key);
     if (obj) children.push(obj);
   }
   
@@ -321,24 +353,38 @@ export function getAssemblyContainers() {
 }
 
 // ── Object Scanning ──
-export async function scanObjects() {
+export function scanObjects() {
+  if (!scanInProgress) {
+    scanInProgress = (async () => {
+      do {
+        scanAgain = false;
+        await scanCurrentModels();
+      } while (scanAgain);
+    })().finally(() => { scanInProgress = null; });
+  }
+  return scanInProgress;
+}
+
+async function scanCurrentModels() {
   showLoading(true, "Đang kết nối mô hình 3D...");
   allObjects = [];
+  incompleteModels = new Set();
 
   try {
     // Get all loaded models
     let models = [];
     try {
-      models = await viewerRef.getModels("loaded");
+      models = await viewerRef.getModels("loaded") || [];
     } catch (e) {
       console.warn("[ObjectExplorer] getModels failed:", e);
       try {
-        models = await viewerRef.getModels();
+        models = await viewerRef.getModels() || [];
       } catch (e2) {
         console.warn("[ObjectExplorer] getModels() also failed:", e2);
       }
     }
 
+    models = models.filter((model) => model?.id && (!model.state || model.state === "loaded"));
     // Save model names for Excel export and object tagging
     loadedModelNames = models.map(m => m.name || m.fileName || m.id || "").filter(n => n);
     const modelNameMap = new Map();
@@ -351,87 +397,55 @@ export async function scanObjects() {
 
     showLoading(true, "Đang đọc danh sách cấu kiện từ viewer...");
 
-    // Strategy 1: getObjects() returns ModelObjects[] with full ObjectProperties
-    let modelObjectsList = [];
+    const objectsByModel = new Map(models.map(({ id }) => [id, new Map()]));
+    function remember(records, expectedModel) {
+      for (const { modelId, objects } of records || []) {
+        if (!modelId || (expectedModel && modelId !== expectedModel)) continue;
+        if (!objectsByModel.has(modelId)) objectsByModel.set(modelId, new Map());
+        const entries = objectsByModel.get(modelId);
+        for (const record of objects || []) {
+          const id = typeof record === "number" ? record : record?.id;
+          if (!Number.isInteger(id)) continue;
+          if (!entries.has(id) || typeof record === "object") entries.set(id, record);
+        }
+      }
+    }
     try {
-      modelObjectsList = await viewerRef.getObjects();
-    } catch (e) {
-      console.warn("[ObjectExplorer] getObjects() failed:", e);
+      remember(await viewerRef.getObjects());
+    } catch (error) {
+      console.warn("[ObjectExplorer] Could not enumerate workspace objects", error);
     }
 
-    if (modelObjectsList && modelObjectsList.length > 0) {
-      // ModelObjects has { modelId, objects: ObjectProperties[] }
-      // Always fetch full properties via getObjectProperties() for complete data
-      // (inline properties from getObjects() are often incomplete — missing quantities)
-      for (const modelObjs of modelObjectsList) {
-        const modelId = modelObjs.modelId;
-        const objects = modelObjs.objects || [];
-
-        if (objects.length === 0) continue;
-
-        // Extract all runtime IDs
-        const objectIds = objects.map((o) =>
-          typeof o === "number" ? o : o.id,
-        ).filter((id) => id !== undefined && id !== null);
-
-
-
-        // Always fetch complete properties (like TC Data Table does)
-        await fetchAndParseProperties(modelId, objectIds);
-      }
-    }
-
-    // Strategy 2: If no objects, try per-model fetching
-    if (allObjects.length === 0 && models.length > 0) {
-      for (const model of models) {
-        if (model.state && model.state !== "loaded") continue;
+    for (const [modelId, entries] of objectsByModel) {
+      if (!entries.size) {
         try {
-          const modelObjs = await viewerRef.getObjects({
-            modelObjectIds: [{ modelId: model.id }],
-          });
-          if (modelObjs) {
-            for (const mo of modelObjs) {
-              const objects = mo.objects || [];
-              for (const obj of objects) {
-                allObjects.push(parseObjectProperties(obj, mo.modelId));
+          remember(await viewerRef.getObjects({ modelObjectIds: [{ modelId }] }), modelId);
+        } catch (error) {
+          console.warn("[ObjectExplorer] Could not enumerate model", modelId, error);
+        }
+      }
+      if (!entries.size) {
+        incompleteModels.add(modelId);
+        for (const hierarchy of [1, 2, 4]) {
+          try {
+            const pending = [...await viewerRef.getHierarchyChildren(modelId, [0], hierarchy, true) || []];
+            while (pending.length) {
+              const node = pending.pop();
+              if (Number.isInteger(node?.id) && !entries.has(node.id)) {
+                entries.set(node.id, { id: node.id, class: node.class, product: { name: node.name } });
               }
+              if (node?.children) pending.push(...node.children);
             }
+          } catch (error) {
+            console.warn("[ObjectExplorer] Could not enumerate hierarchy", modelId, hierarchy, error);
           }
-        } catch (e) {
-          console.warn(
-            `[ObjectExplorer] Per-model fetch failed for ${model.id}:`,
-            e,
-          );
         }
       }
+      await fetchAndParseProperties(modelId, [...entries.keys()], entries);
     }
-
-    // Strategy 3: Hierarchy-based approach
-    if (allObjects.length === 0 && models.length > 0) {
-      for (const model of models) {
-        if (model.state && model.state !== "loaded") continue;
-        try {
-          // Get root entities via spatial hierarchy
-          const rootEntities = await viewerRef.getHierarchyChildren(
-            model.id,
-            [0],
-            1,
-            true,
-          );
-          if (rootEntities && rootEntities.length > 0) {
-            const entityIds = rootEntities.map((e) => e.id);
-            await fetchAndParseProperties(model.id, entityIds);
-          }
-        } catch (e) {
-          console.warn(
-            `[ObjectExplorer] Hierarchy fetch failed for ${model.id}:`,
-            e,
-          );
-        }
-      }
+    for (const id of objectsByModel.keys()) {
+      if (!modelNameMap.has(id)) models.push({ id });
     }
-
-    console.log(`[ObjectExplorer] Raw scanned ${allObjects.length} objects`);
 
     // Deduplicate: keep only unique modelId:objectId (prefer the one with more data)
     const seen = new Map();
@@ -468,256 +482,9 @@ export async function scanObjects() {
     }
     const beforeDedup = allObjects.length;
     allObjects = Array.from(seen.values());
-    for (const obj of allObjects) {
-      if (!obj.modelName && obj.modelId) {
-        obj.modelName = modelNameMap.get(obj.modelId) || "";
-      }
-    }
     if (beforeDedup !== allObjects.length) {
       console.log(`[ObjectExplorer] Deduplicated: ${beforeDedup} → ${allObjects.length} objects (removed ${beforeDedup - allObjects.length} duplicates)`);
     }
-
-    // Filter Stage 1: exclude IFC metadata/non-3D classes
-    const NON_3D_CLASSES = new Set([
-      // IFC structural/metadata
-      "ifcproject", "ifcsite", "ifcbuilding", "ifcbuildingstorey",
-      "ifcspace", "ifcgroup", "ifcopeningelement", "ifcownerhistory",
-      "ifcreldefinesbyproperties", "ifcrelassociatesmaterial",
-      "ifcrelcontainedinspatialstructure", "ifcrelaggregates",
-      // NOTE: IfcElementAssembly is NOT in this list.
-      // It must survive Stage 1 so enrichAssemblyFromHierarchy() can
-      // propagate assembly info to children. It is removed later.
-      // Grid & Level (Revit/IFC)
-      "ifcgrid", "ifcgridaxis", "ifcgridplacement",
-      // Annotations & 2D
-      "ifcannotation", "ifcannotationfillarea",
-      "ifctextliteral", "ifctextliteralwithextent",
-      // Spatial zones
-      "ifczone", "ifcspatialzone",
-      // Distribution systems (MEP abstract)
-      "ifcdistributionsystem", "ifcsystem",
-    ]);
-    const beforeFilter = allObjects.length;
-    allObjects = allObjects.filter((obj) => {
-      const cls = (obj.ifcClass || "").toLowerCase();
-      return !NON_3D_CLASSES.has(cls);
-    });
-    console.log(
-      `[ObjectExplorer] Stage 1 filter: ${beforeFilter} → ${allObjects.length} objects (removed ${beforeFilter - allObjects.length} non-3D classes)`,
-    );
-
-    // Filter Stage 2: exclude objects with no physical data
-    // BUT keep bolt/fastener/accessory objects and Tekla-detected objects even without quantities
-    // to match Trimble Connect Data Table total count
-    // ── Comprehensive IFC 3D element classes that should ALWAYS be kept ──
-    const ALWAYS_KEEP_CLASSES = new Set([
-      // Structural elements
-      "ifcbeam", "ifcbeamtype",
-      "ifccolumn", "ifccolumntype",
-      "ifcmember", "ifcmembertype",
-      "ifcplate", "ifcplatetype",
-      "ifcslab", "ifcslabtype",
-      "ifcwall", "ifcwalltype", "ifcwallstandardcase",
-      "ifcfooting", "ifcfootingtype",
-      "ifcpile", "ifcpiletype",
-      "ifcrailing", "ifcrailingtype",
-      "ifcramp", "ifcramptype", "ifcrampflight", "ifcrampflighttype",
-      "ifcroof", "ifcrooftype",
-      "ifcstair", "ifcstairtype", "ifcstairflight", "ifcstairflighttype",
-      "ifcchimney", "ifchimneytype",
-      // Architectural elements
-      "ifcdoor", "ifcdoortype", "ifcdoorstandardcase",
-      "ifcwindow", "ifcwindowtype", "ifcwindowstandardcase",
-      // Building element proxies & parts
-      "ifcbuildingelementproxy", "ifcbuildingelementproxytype",
-      "ifcbuildingelementpart", "ifcbuildingelementparttype",
-      // Bearings & connections
-      "ifcbearing", "ifcbearingtype",
-      "ifctendonanchor", "ifctendonanchortype",
-      "ifctendon", "ifctendontype",
-      "ifctendonconduit", "ifctendonconduittype",
-      // Virtual elements (user requested)
-      "ifcvirtualelement",
-      // Fasteners & bolts (comprehensive)
-      "ifcmechanicalfastener", "ifcmechanicalfastenertype",
-      "ifcdiscreteaccessory", "ifcdiscreteaccessorytype",
-      "ifcfastener", "ifcfastenertype",
-      "ifcbolt", "ifcbolttype",
-      "ifcboltgroup", "ifcboltgrouptype",
-      "ifcboltassembly", "ifcboltassemblytype",
-      // Assembly container (NOT a real 3D object — handled separately)
-      // "ifcelementassembly" is intentionally EXCLUDED — these are aggregate
-      // containers whose weight = sum of children. They are removed in the
-      // assembly dedup stage to prevent double-counting.
-      // Reinforcement
-      "ifcreinforcingbar", "ifcreinforcingbartype",
-      "ifcreinforcingmesh", "ifcreinforcingmeshtype",
-      "ifcreinforcingelement", "ifcreinforcingelementtype",
-      // Covering & cladding
-      "ifccovering", "ifccoveringtype",
-      "ifccurtainwall", "ifccurtainwalltype",
-      // Other physical elements
-      "ifcbuildingelementcomponent",
-      "ifcshadingdevice", "ifcshadingdevicetype",
-      "ifcearthworkselement", "ifcearthworkselementtype",
-      "ifcgeographicelement", "ifcgeographicelementtype",
-      "ifctransportelement", "ifctransportelementtype",
-      "ifcfurnishingelement", "ifcfurnishingelementtype",
-      // MEP physical elements
-      "ifcflowsegment", "ifcflowsegmenttype",
-      "ifcflowfitting", "ifcflowfittingtype",
-      "ifcflowterminal", "ifcflowterminaltype",
-      "ifcflowcontroller", "ifcflowcontrollertype",
-      "ifcflowmovingdevice", "ifcflowmovingdevicetype",
-      "ifcflowstoragedevice", "ifcflowstoragedevicetype",
-      "ifcflowtreatmentdevice", "ifcflowtreatmentdevicetype",
-      "ifcenergyconversiondevice", "ifcenergyconversiondevicetype",
-      "ifcdistributionelement", "ifcdistributionelementtype",
-      "ifcdistributionflowelement", "ifcdistributionflowelementtype",
-      "ifcdistributioncontrolelement", "ifcdistributioncontrolelementtype",
-      // Pipes & ducts
-      "ifcpipesegment", "ifcpipesegmenttype",
-      "ifcpipefitting", "ifcpipefittingtype",
-      "ifcductsegment", "ifcductsegmenttype",
-      "ifcductfitting", "ifcductfittingtype",
-      // Civil infrastructure
-      "ifcbridge", "ifcbridgetype",
-      "ifcbridgepart", "ifcbridgeparttype",
-      "ifcroad", "ifcroadtype",
-      "ifcroadpart", "ifcroadparttype",
-      // ── IFC4/IFC4.3 — MEP Equipment (Revit, ArchiCAD, Allplan) ──
-      "ifcboiler", "ifcboilertype",
-      "ifcchiller", "ifcchillertype",
-      "ifccompressor", "ifccompressortype",
-      "ifccondenser", "ifccondensertype",
-      "ifccooledbeam", "ifccooledbeamtype",
-      "ifccoolingtower", "ifccoolingtowertype",
-      "ifccoil", "ifccoiltype",
-      "ifcelectricgenerator", "ifcelectricgeneratortype",
-      "ifcelectricmotor", "ifcelectricmotortype",
-      "ifcevaporativecooler", "ifcevaporativecoolertype",
-      "ifcevaporator", "ifcevaporatortype",
-      "ifcfan", "ifcfantype",
-      "ifcfilter", "ifcfiltertype",
-      "ifcheatexchanger", "ifcheatexchangertype",
-      "ifchumidifier", "ifchumidifiertype",
-      "ifcpump", "ifcpumptype",
-      "ifctank", "ifctanktype",
-      "ifctransformer", "ifctransformertype",
-      "ifctubebundle", "ifctubebundletype",
-      "ifcunitaryequipment", "ifcunitaryequipmenttype",
-      "ifcairtoairheatrecovery", "ifcairtoairheatrecoverytype",
-      "ifcairterminalbox", "ifcairterminalboxtype",
-      "ifcdamper", "ifcdampertype",
-      "ifcburner", "ifcburnertype",
-      "ifcengine", "ifcenginetype",
-      // ── HVAC Terminals & Accessories ──
-      "ifcspaceheater", "ifcspaceheatertype",
-      "ifcvalve", "ifcvalvetype",
-      "ifcductsilencer", "ifcductsilencertype",
-      // ── Plumbing & Sanitary (Revit MEP) ──
-      "ifcsanitaryterminal", "ifcsanitaryterminaltype",
-      "ifcwasteterminal", "ifcwasteterminaltype",
-      "ifcstackterminal", "ifcstackterminaltype",
-      "ifcinterceptor", "ifcinterceptortype",
-      "ifcfiresuppressionterminal", "ifcfiresuppressionterminaltype",
-      // ── Electrical (Revit Electrical) ──
-      "ifcoutlet", "ifcoutlettype",
-      "ifcswitchingdevice", "ifcswitchingdevicetype",
-      "ifcjunctionbox", "ifcjunctionboxtype",
-      "ifcprotectivedevice", "ifcprotectivedevicetype",
-      "ifcprotectivedevicetrippingunit", "ifcprotectivedevicetrippingunittype",
-      "ifcelectricdistributionboard", "ifcelectricdistributionboardtype",
-      "ifcelectricflowstoragedevice", "ifcelectricflowstoragedevicetype",
-      "ifcelectrictimecontrol", "ifcelectrictimecontroltype",
-      "ifcmotorconnection", "ifcmotorconnectiontype",
-      "ifcsolardevice", "ifcsolardevicetype",
-      "ifcelectricflowtreatmentdevice", "ifcelectricflowtreatmentdevicetype",
-      // ── Cable & Wiring ──
-      "ifccablecarriersegment", "ifccablecarriersegmenttype",
-      "ifccablecarrierfitting", "ifccablecarrierfittingtype",
-      "ifccablesegment", "ifccablesegmenttype",
-      "ifccablefitting", "ifccablefittingtype",
-      // ── Lighting ──
-      "ifclightfixture", "ifclightfixturetype",
-      "ifclamp", "ifclamptype",
-      // ── Fire Protection & Safety ──
-      "ifcalarm", "ifcalarmtype",
-      "ifcfirehydrant",
-      // ── Sensors, Actuators & Controls ──
-      "ifcsensor", "ifcsensortype",
-      "ifcactuator", "ifcactuatortype",
-      "ifccontroller", "ifccontrollertype",
-      "ifcunitarycontrolelement", "ifcunitarycontrolelementtype",
-      "ifcflowinstrument", "ifcflowinstrumenttype",
-      // ── Appliances & Devices ──
-      "ifcaudiovisualappliance", "ifcaudiovisualappliancetype",
-      "ifccommunicationsappliance", "ifccommunicationsappliancetype",
-      "ifcelectricappliance", "ifcelectricappliancetype",
-      "ifcmedicaldevice", "ifcmedicaldevicetype",
-      // ── Furniture ──
-      "ifcfurniture", "ifcfurnituretype",
-      "ifcsystemfurnitureelement", "ifcsystemfurnitureelementtype",
-      // ── IFC4.3 Civil / Infrastructure ──
-      "ifccourse", "ifccoursetype",
-      "ifcdeepfoundation", "ifcdeepfoundationtype",
-      "ifccaissonfoundation", "ifccaissonfoundationtype",
-      "ifckerb", "ifckerbtype",
-      "ifcpavement", "ifcpavementtype",
-      "ifcrail", "ifcrailtype",
-      "ifctrackellement",
-      "ifcsign", "ifcsigntype",
-      "ifcsignal", "ifcsignaltype",
-      "ifcnavigationelement",
-      "ifcborehole",
-      "ifcgeotechnicalassembly",
-      "ifcgeotechnicalstratum",
-      "ifcalignment", "ifcalignmentcant", "ifcalignmenthorizontal", "ifcalignmentvertical",
-      "ifcalignmentsegment",
-      "ifcreferent",
-      "ifcfacility", "ifcfacilitypart", "ifcfacilitypartcommon",
-      "ifcrailway", "ifcrailwaypart",
-      "ifcmarinefacility", "ifcmarinepart",
-      // ── Voids, Openings & Surface Features ──
-      "ifcvoidingfeature",
-      "ifcsurfacefeature", "ifcsurfacefeaturetype",
-      // ── Distribution Ports & Connections ──
-      "ifcdistributionport",
-      "ifcdistributionchamber", "ifcdistributionchambertype",
-      // ── Structural Analysis (ETABS, SAP2000, STAAD) ──
-      "ifcstructuralcurvemember", "ifcstructuralsurfacemember",
-      "ifcstructuralpointconnection", "ifcstructuralcurveconnection",
-      "ifcstructuralsurfaceconnection",
-      "ifcstructurallinearaction", "ifcstructuralsurfaceaction",
-      "ifcstructuralpointaction",
-      // ── Advance Steel / GRAITEC / Bocad ──
-      "ifcelementcomponent", "ifcelementcomponenttype",
-    ]);
-    const beforeStage2 = allObjects.length;
-    allObjects = allObjects.filter((obj) => {
-      const hasWeight = obj.weight > 0;
-      const hasArea = obj.area > 0;
-      const hasVolume = obj.volume > 0;
-      // Keep objects with physical data
-      if (hasWeight || hasArea || hasVolume) return true;
-      // Keep bolt/fastener objects (they are real modeled 3D objects)
-      if (obj.isTeklaBolt) return true;
-      // Keep Tekla-origin objects (they exist in the model)
-      if (obj.isTekla) return true;
-      // Keep specific IFC classes that represent real 3D elements
-      const cls = (obj.ifcClass || "").toLowerCase();
-      if (ALWAYS_KEEP_CLASSES.has(cls)) return true;
-      // Keep objects that have a name from property sets (not auto-generated)
-      if (obj.name && !/^Object \d+$/.test(obj.name)) return true;
-      return false;
-    });
-    console.log(
-      `[ObjectExplorer] Stage 2 filter: ${beforeStage2} → ${allObjects.length} objects (removed ${beforeStage2 - allObjects.length} objects without physical data or valid identity)`,
-    );
-
-    // Assign assembly instances via Tekla properties (ASSEMBLY_POS)
-    // NOTE: Only called ONCE at the end now for speed
-    // assignAssemblyInstances() is deferred until after enrichment
 
     // Build IFC hierarchy-based assembly map (like TC Windows)
     await buildAssemblyHierarchyMap(models);
@@ -727,218 +494,15 @@ export async function scanObjects() {
     // We must explicitly fetch the parent container's properties (ASSEMBLY_POS, etc.)
     // and propagate them to children ourselves.
     await fetchAssemblyContainerProperties();
-
-    // Enrich objects missing ASSEMBLY_POS using IFC hierarchy
-    // This mimics how Trimble Connect for Windows groups parts:
-    // parts under the same IfcElementAssembly node share the same assembly
-    await enrichAssemblyFromHierarchy();
-
-    // Re-assign instances after enrichment - DEFERRED
-    // assignAssemblyInstances();
-
-    // Build display names for assembly groups
-    buildAssemblyDisplayNames();
-
-    // Mark assembly parent nodes and component objects
-    // Build a set of all object keys for quick lookup
-    const allObjectKeys = new Set(allObjects.map(o => `${o.modelId}:${o.id}`));
-
     for (const obj of allObjects) {
-      const objectKey = `${obj.modelId}:${obj.id}`;
-      
-      // Mark if this is an assembly parent node
-      if (assemblyChildrenMap.has(objectKey)) {
-        obj.isAssemblyParent = true;
-      }
-      
-      // Mark if this object is a component of an assembly
-      if (assemblyMembershipMap.has(objectKey)) {
-        obj.isAssemblyComponent = true;
-      }
+      obj.modelName ||= modelNameMap.get(obj.modelId) || obj.modelId;
+      if (!obj.sourceApp && obj.modelName.toLowerCase().endsWith(".rvt")) obj.sourceApp = "Revit";
+      obj.sourceApp ||= "Chưa xác định";
     }
 
-    // ══════════════════════════════════════════════════════════════════
-    // Remove IfcElementAssembly containers — only count CHILDREN
-    // ══════════════════════════════════════════════════════════════════
-    // IfcElementAssembly is an aggregate CONTAINER:
-    //   weight = SUM(children weights)
-    //   volume = SUM(children volumes)
-    //   area   = SUM(children areas)
-    // Keeping it would double-count all quantities.
-    //
-    // Before removing: propagate assembly grouping info to ALL children
-    // so they remain correctly grouped under assembly_pos/assembly_name.
-    // ══════════════════════════════════════════════════════════════════
-
-    // Step 1: Build lookup map for quick object access
-    const objectLookup = new Map();
-    for (const obj of allObjects) {
-      objectLookup.set(`${obj.modelId}:${obj.id}`, obj);
-    }
-
-    // Step 1.5: BI-DIRECTIONAL enrichment between containerObj and nodeInfo
-    //   Direction A: containerObj → nodeInfo (parsed IFC properties override)
-    //   Direction B: nodeInfo → containerObj (fetchAssemblyContainerProperties values)
-    // This is critical because:
-    //   - nodeInfo has values from fetchAssemblyContainerProperties() (API fetch)
-    //   - containerObj has values from parseObjectProperties() (IFC property parsing)
-    //   - Both may have different properties; merge both directions
-    //   - containerObj will become savedAssemblyContainers (for display + search)
-    for (const [asmKey, nodeInfo] of assemblyNodeInfoMap) {
-      const containerObj = objectLookup.get(asmKey);
-      if (containerObj) {
-        // Direction A: containerObj → nodeInfo (parsed properties win if present)
-        if (containerObj.assemblyPos) nodeInfo.assemblyPos = containerObj.assemblyPos;
-        if (containerObj.assemblyName) nodeInfo.assemblyName = containerObj.assemblyName;
-        if (containerObj.assemblyPosCode) nodeInfo.assemblyPosCode = containerObj.assemblyPosCode;
-        if (containerObj.assemblyWeight > 0 && (!nodeInfo.assemblyWeight || containerObj.assemblyWeight > nodeInfo.assemblyWeight)) {
-          nodeInfo.assemblyWeight = containerObj.assemblyWeight;
-        }
-        if (!nodeInfo.assemblyWeight && containerObj.weight > 0) {
-          nodeInfo.assemblyWeight = containerObj.weight;
-        }
-
-        // Direction B: nodeInfo → containerObj (fill gaps from API fetch)
-        if (!containerObj.assemblyPos && nodeInfo.assemblyPos) containerObj.assemblyPos = nodeInfo.assemblyPos;
-        if (!containerObj.assemblyName && nodeInfo.assemblyName) containerObj.assemblyName = nodeInfo.assemblyName;
-        if (!containerObj.assemblyPosCode && nodeInfo.assemblyPosCode) containerObj.assemblyPosCode = nodeInfo.assemblyPosCode;
-        if ((!containerObj.assemblyWeight || containerObj.assemblyWeight === 0) && nodeInfo.assemblyWeight > 0) {
-          containerObj.assemblyWeight = nodeInfo.assemblyWeight;
-        }
-      }
-    }
-
-    // Step 2: Propagate assembly info from IfcElementAssembly containers to ALL children
-    // Uses 3 sources to maximize coverage:
-    //   Source A: assemblyChildrenMap (from ElementAssembly hierarchy API)
-    //   Source B: hierarchyParentMap (from spatial hierarchy — child→parent)
-    //   Source C: assemblyMembershipMap (from walkAssemblyTree — child→assemblyKey)
-    let childrenEnriched = 0;
-
-    // Helper: propagate assembly info from container to child
-    // IMPORTANT: Only propagate actual property values, NOT the container's IFC name.
-    // The IFC entity name (e.g. "BEAM-1") is NOT the same as ASSEMBLY_POS.
-    function propagateAssemblyInfo(containerObj, childObj) {
-      // Use only actual assembly property values from the container
-      // Do NOT use containerObj.name as fallback — that's the IFC entity name, not ASSEMBLY_POS
-      const containerAssemblyPos = containerObj.assemblyPos || "";
-      const containerAssemblyName = containerObj.assemblyName || "";
-      const containerAssemblyPosCode = containerObj.assemblyPosCode || "";
-      const containerAssembly = containerObj.assembly || "";
-
-      // Need at least one real assembly property to propagate
-      if (!containerAssemblyPos && !containerAssemblyName && !containerAssemblyPosCode && !containerAssembly) return false;
-
-      let enriched = false;
-      // Only propagate assemblyPos if container has a real assemblyPos value
-      if (containerAssemblyPos && (!childObj.assemblyPos || childObj.assemblyPos === "(Không xác định)")) {
-        childObj.assemblyPos = containerAssemblyPos;
-        enriched = true;
-      }
-      // Only propagate assemblyName if container has a real assemblyName value  
-      if (containerAssemblyName && (!childObj.assemblyName || childObj.assemblyName === "(Không xác định)")) {
-        childObj.assemblyName = containerAssemblyName;
-        enriched = true;
-      }
-      if (containerAssemblyPosCode && !childObj.assemblyPosCode) {
-        childObj.assemblyPosCode = containerAssemblyPosCode;
-        enriched = true;
-      }
-      if (containerAssembly && !childObj.assembly) {
-        childObj.assembly = containerAssembly;
-      }
-      return enriched;
-    }
-
-    // Source A: assemblyChildrenMap (most direct — parent IfcElementAssembly → children)
-    for (const obj of allObjects) {
-      const cls = (obj.ifcClass || "").toLowerCase();
-      if (cls !== "ifcelementassembly" && !cls.includes("elementassembly")) continue;
-
-      const containerKey = `${obj.modelId}:${obj.id}`;
-      const childIds = assemblyChildrenMap.get(containerKey);
-      if (!childIds || childIds.size === 0) continue;
-
-      for (const childId of childIds) {
-        const childObj = objectLookup.get(`${obj.modelId}:${childId}`);
-        if (childObj && propagateAssemblyInfo(obj, childObj)) {
-          childrenEnriched++;
-        }
-      }
-    }
-
-      // Source B: hierarchyParentMap (spatial tree — for children missed by Source A)
-    for (const [childKey, parentInfo] of hierarchyParentMap) {
-      const parentCls = (parentInfo.class || "").toLowerCase();
-      if (parentCls !== "ifcelementassembly" && !parentCls.includes("elementassembly")) continue;
-
-      const childObj = objectLookup.get(childKey);
-      if (!childObj) continue;
-
-      // Find the parent container object to get its assembly properties
-      const parentObj = objectLookup.get(`${parentInfo.modelId}:${parentInfo.id}`);
-      if (parentObj) {
-        if (propagateAssemblyInfo(parentObj, childObj)) {
-          childrenEnriched++;
-        }
-      } else {
-        // Parent was already removed or not in allObjects — use ONLY explicit
-        // Tekla assembly properties captured in assemblyNodeInfoMap.
-        const nodeInfo = assemblyNodeInfoMap.get(`${parentInfo.modelId}:${parentInfo.id}`);
-        if (nodeInfo) {
-          if (nodeInfo.assemblyPos && (!childObj.assemblyPos || childObj.assemblyPos === "(Không xác định)")) {
-            childObj.assemblyPos = nodeInfo.assemblyPos;
-            childrenEnriched++;
-          }
-          if (nodeInfo.assemblyName && !childObj.assemblyName) {
-            childObj.assemblyName = nodeInfo.assemblyName;
-          }
-          if (nodeInfo.assemblyPosCode && !childObj.assemblyPosCode) {
-            childObj.assemblyPosCode = nodeInfo.assemblyPosCode;
-          }
-        }
-      }
-    }
-
-    // Source C: assemblyMembershipMap (explicit membership — for any remaining children)
-    for (const obj of allObjects) {
-      if (obj.assemblyPos && obj.assemblyPos !== "(Không xác định)") continue; // already has info
-
-      const objectKey = `${obj.modelId}:${obj.id}`;
-      const assemblyKey = assemblyMembershipMap.get(objectKey);
-      if (!assemblyKey) continue;
-
-      // Try to find the container in allObjects
-      const containerObj = objectLookup.get(assemblyKey);
-      if (containerObj) {
-        if (propagateAssemblyInfo(containerObj, obj)) {
-          childrenEnriched++;
-        }
-      } else {
-        // Container already removed — use ONLY explicit Tekla properties
-        // from assemblyNodeInfoMap (no IFC name fallback).
-        const nodeInfo = assemblyNodeInfoMap.get(assemblyKey);
-        if (nodeInfo) {
-          if (nodeInfo.assemblyPos && (!obj.assemblyPos || obj.assemblyPos === "(Không xác định)")) {
-            obj.assemblyPos = nodeInfo.assemblyPos;
-            childrenEnriched++;
-          }
-          if (nodeInfo.assemblyName && !obj.assemblyName) {
-            obj.assemblyName = nodeInfo.assemblyName;
-          }
-          if (nodeInfo.assemblyPosCode && !obj.assemblyPosCode) {
-            obj.assemblyPosCode = nodeInfo.assemblyPosCode;
-          }
-        }
-      }
-    }
-
-    if (childrenEnriched > 0) {
-      console.log(`[ObjectExplorer] ✓ Propagated assembly info to ${childrenEnriched} children (3 sources: childrenMap + parentMap + membershipMap)`);
-    }
-
-    // Re-assign assembly instances after propagation to update assemblyInstanceId
+    enrichAssemblyFromHierarchy();
     assignAssemblyInstances();
+    buildAssemblyDisplayNames();
 
     // Step 3: Remove ALL IfcElementAssembly containers from allObjects
     // BUT save full objects for assembly grouping display (container headers)
@@ -948,57 +512,11 @@ export async function scanObjects() {
       const cls = (obj.ifcClass || "").toLowerCase();
       if (cls === "ifcelementassembly" || cls.includes("elementassembly")) {
         // Save the FULL object (with all parsed properties) for display purposes
-        savedAssemblyContainers.push({ ...obj });
+        savedAssemblyContainers.push({ ...obj, isAssemblyAggregate: true, isAssemblyContainer: true });
         return false; // REMOVE — container, not a real 3D object
       }
       return true;
     });
-
-    // Step 3.5: Enrich saved containers with values from assemblyNodeInfoMap
-    // The container object itself may NOT have assemblyPos/assemblyName/assemblyPosCode
-    // (these are often parsed from children, not from the container's own IFC properties).
-    // The nodeInfo HAS these values from fetchAssemblyContainerProperties() — copy them.
-    for (const sc of savedAssemblyContainers) {
-      const key = `${sc.modelId}:${sc.id}`;
-      const nodeInfo = assemblyNodeInfoMap.get(key);
-      if (nodeInfo) {
-        // ALWAYS prefer nodeInfo values (they come from dedicated API fetch)
-        if (nodeInfo.assemblyPos && !sc.assemblyPos) sc.assemblyPos = nodeInfo.assemblyPos;
-        if (nodeInfo.assemblyName && !sc.assemblyName) sc.assemblyName = nodeInfo.assemblyName;
-        if (nodeInfo.assemblyPosCode && !sc.assemblyPosCode) sc.assemblyPosCode = nodeInfo.assemblyPosCode;
-        if (nodeInfo.assemblyWeight > 0 && (!sc.assemblyWeight || sc.assemblyWeight === 0)) {
-          sc.assemblyWeight = nodeInfo.assemblyWeight;
-        }
-        // If container has name but NOT assemblyName, use nodeInfo's name as assemblyName
-        if (!sc.assemblyName && nodeInfo.name) sc.assemblyName = nodeInfo.name;
-      }
-      // Fallback: get from first child if container still has no assembly props
-      if (!sc.assemblyPos || !sc.assemblyPosCode) {
-        const childIds = assemblyChildrenMap.get(key);
-        if (childIds) {
-          for (const childId of childIds) {
-            const childObj = allObjects.find(o => o.modelId === sc.modelId && o.id === childId);
-            if (childObj) {
-              if (!sc.assemblyPos && childObj.assemblyPos) sc.assemblyPos = childObj.assemblyPos;
-              if (!sc.assemblyName && childObj.assemblyName) sc.assemblyName = childObj.assemblyName;
-              if (!sc.assemblyPosCode && childObj.assemblyPosCode) sc.assemblyPosCode = childObj.assemblyPosCode;
-              if (sc.assemblyPos && sc.assemblyPosCode) break;
-            }
-          }
-        }
-      }
-    }
-
-    if (savedAssemblyContainers.length > 0) {
-      const enrichedCount = savedAssemblyContainers.filter(c => c.assemblyPos || c.assemblyName || c.assemblyPosCode).length;
-      console.log(
-        `[ObjectExplorer] Removed ${savedAssemblyContainers.length} IfcElementAssembly containers (${beforeAssemblyDedup} → ${allObjects.length} objects), ${enrichedCount} with assembly properties`
-      );
-      // Debug: show first 5 containers' values
-      for (const sc of savedAssemblyContainers.slice(0, 5)) {
-        console.log(`[ObjectExplorer] Container "${sc.name}" → pos="${sc.assemblyPos}", name="${sc.assemblyName}", code="${sc.assemblyPosCode}"`);
-      }
-    }
 
     // ── Estimate bolt quantities ──
     // Bolts (IfcMechanicalFastener) typically have no volume/weight/area.
@@ -1021,6 +539,7 @@ export async function scanObjects() {
         obj.weight = obj.volume * 7850;
         obj.area = Math.PI * dMeters * lMeters * count;
         obj.boltEstimated = true;
+        obj.weightSource = "calculated";
         boltsEstimated++;
       } else if (diameter > 0) {
         const dMeters = diameter / 1000;
@@ -1032,6 +551,7 @@ export async function scanObjects() {
         obj.weight = obj.volume * 7850;
         obj.area = Math.PI * dMeters * lMeters * count;
         obj.boltEstimated = true;
+        obj.weightSource = "calculated";
         boltsEstimated++;
       }
     }
@@ -1039,33 +559,34 @@ export async function scanObjects() {
       console.log(`[ObjectExplorer] ✓ Estimated quantities for ${boltsEstimated} bolt objects from dimensions`);
     }
 
-    // Stage 3: keep ALL objects (assembly aggregates already removed above).
-    // The requirement "each 3D object is 1 object" needs a 1:1 mapping.
-    // Grouping into assemblyPos will be handled by assigning assemblyPos/assemblyName/assembly.
-    filteredObjects = [...allObjects];
-
-    selectedIds.clear();
-    // Initialize undo history with empty selection
-    selectionHistory = [[]];
+    catalogObjects = [...allObjects, ...savedAssemblyContainers];
+    catalogById = new Map(catalogObjects.map((obj) => [objectKey(obj), obj]));
+    selectedIds = new Set([...selectedIds].filter((key) => catalogById.has(key)));
+    selectionHistory = [[...selectedIds]];
     selectionHistoryIndex = 0;
-    updateUndoRedoButtons();
-    updateSummary();
-    renderTree();
-    hidePlaceholder();
+    filterGroups = buildFieldCatalog(catalogObjects);
+    document.querySelectorAll(".object-filter-row").forEach(refreshFilterFields);
+    applyObjectFilters();
+    const missing = catalogObjects.filter((obj) => obj.metadataStatus !== "Đã đọc").length;
+    const status = [];
+    if (missing) status.push(missing.toLocaleString("vi-VN") + " đối tượng thiếu thuộc tính");
+    if (incompleteModels.size) status.push(incompleteModels.size + " model chưa xác nhận đủ ID");
+    document.getElementById("object-scan-status").textContent = status.join(" · ");
 
     // Notify statistics module
     window.dispatchEvent(
-      new CustomEvent("objects-scanned", { detail: allObjects }),
+      new CustomEvent("objects-scanned", { detail: catalogObjects }),
     );
   } catch (error) {
     console.error("[ObjectExplorer] Scan failed:", error);
+    document.getElementById("object-scan-status").textContent = "Quét model thất bại. Kết quả đang hiển thị từ lần quét trước." ;
   } finally {
     showLoading(false);
   }
 }
 
 // ── Fetch properties in batches (with adaptive batching, concurrency limit, and live progress) ──
-async function fetchAndParseProperties(modelId, objectIds) {
+async function fetchAndParseProperties(modelId, objectIds, inlineObjects) {
   const isLargeModel = objectIds.length > 5000;
   const BATCH_SIZE = isLargeModel ? 250 : 150;
   const CONCURRENCY = 4;
@@ -1077,7 +598,7 @@ async function fetchAndParseProperties(modelId, objectIds) {
       const start = i + c * BATCH_SIZE;
       if (start >= objectIds.length) break;
       const batch = objectIds.slice(start, start + BATCH_SIZE);
-      chunkPromises.push(fetchSingleBatchWithRetry(modelId, batch));
+      chunkPromises.push(fetchSingleBatchWithRetry(modelId, batch, inlineObjects));
     }
     const chunkResults = await Promise.all(chunkPromises);
     for (const results of chunkResults) {
@@ -1095,45 +616,40 @@ async function fetchAndParseProperties(modelId, objectIds) {
   }
 }
 
-async function fetchSingleBatchWithRetry(modelId, batch) {
-  try {
-    const propsArray = await viewerRef.getObjectProperties(modelId, batch);
-    if (propsArray && Array.isArray(propsArray)) {
-      return propsArray.map((props) => parseObjectProperties(props, modelId));
-    }
-    return [];
-  } catch (err) {
-    console.warn(`[ObjectExplorer] Batch of ${batch.length} failed, retrying in smaller chunks:`, err);
-    const subResults = [];
-    const SUB_SIZE = 50;
-    for (let s = 0; s < batch.length; s += SUB_SIZE) {
-      const subBatch = batch.slice(s, s + SUB_SIZE);
-      try {
-        const subProps = await viewerRef.getObjectProperties(modelId, subBatch);
-        if (subProps && Array.isArray(subProps)) {
-          for (const p of subProps) {
-            subResults.push(parseObjectProperties(p, modelId));
-          }
-        }
-      } catch (subErr) {
-        console.warn(`[ObjectExplorer] Sub-batch of ${subBatch.length} failed:`, subErr);
-        for (const id of subBatch) {
-          subResults.push({
-            id,
-            modelId,
-            name: `Object #${id}`,
-            ifcClass: "IfcBuildingElement",
-            volume: 0,
-            weight: 0,
-            area: 0,
-            length: 0,
-            rawProperties: {},
-          });
-        }
+async function fetchSingleBatchWithRetry(modelId, batch, inlineObjects) {
+  const found = new Map();
+  async function fetchProperties(ids) {
+    try {
+      const records = await viewerRef.getObjectProperties(modelId, ids);
+      for (const record of records || []) {
+        if (Number.isInteger(record?.id)) found.set(record.id, record);
       }
+    } catch (error) {
+      console.warn("[ObjectExplorer] Could not fetch property batch", modelId, ids.length, error);
     }
-    return subResults;
   }
+
+  await fetchProperties(batch);
+  const missing = batch.filter((id) => !found.has(id));
+  for (let start = 0; start < missing.length; start += 50) {
+    await fetchProperties(missing.slice(start, start + 50));
+  }
+
+  return batch.map((id) => {
+    const source = found.get(id);
+    const inlineRecord = inlineObjects.get(id);
+    const inline = typeof inlineRecord === "object" ? inlineRecord : undefined;
+    const record = source ? {
+      ...inline,
+      ...source,
+      class: source.class || inline?.class,
+      product: { ...inline?.product, ...source.product },
+      properties: mergePropertySets(source.properties || [], inline?.properties || []),
+    } : inline || { id };
+    const parsed = parseObjectProperties(record, modelId);
+    parsed.metadataStatus = source?.properties?.length ? "Đã đọc" : inline?.properties?.length ? "Một phần" : "Chưa có";
+    return parsed;
+  });
 }
 
 // ── Centralized Assembly Property Classifier ──
@@ -1198,8 +714,6 @@ function classifyAssemblyProperty(rawPropName) {
   if (
     norm === "assemblypos" ||
     norm === "assemblyposition" ||
-    norm === "mainpartpos" ||
-    norm === "mainpartposition" ||
     norm === "asmpos" ||
     norm === "asmposition"
   ) {
@@ -1214,9 +728,6 @@ function classifyAssemblyProperty(rawPropName) {
     norm === "assemblymark" ||
     norm === "assemblemark" ||
     norm === "asmmark" ||
-    norm === "mainmark" ||
-    norm === "mainpartmark" ||
-    norm === "assemblypartmark" ||
     norm === "castunitmark" ||
     norm === "assemblycastunitmark"
   ) {
@@ -1280,41 +791,6 @@ function classifyAssemblyProperty(rawPropName) {
     return "generic";
   }
 
-  // ── Revit Assembly Properties ──
-  // Revit exports "Assembly Code" (UniFormat/OmniClass code) and "Assembly Description"
-  if (
-    norm === "assemblycode" ||
-    norm === "uniformatcode" ||
-    norm === "uniformatnumber" ||
-    norm === "omniclasscode" ||
-    norm === "omniclassnumber" ||
-    norm === "classificationcode" ||
-    norm === "classificationnumber"
-  ) {
-    return "code";
-  }
-  if (
-    norm === "assemblydescription" ||
-    norm === "uniformatdescription" ||
-    norm === "uniformattitle" ||
-    norm === "omniclasstitle" ||
-    norm === "omniclassname" ||
-    norm === "classificationname" ||
-    norm === "classificationdescription" ||
-    norm === "classificationtitle"
-  ) {
-    return "name";
-  }
-
-  // ── Revit "Type Mark" / "Mark" ──
-  // In Revit, "Type Mark" identifies the type; "Mark" identifies the instance
-  if (
-    norm === "typemark" ||
-    norm === "typeid"
-  ) {
-    return "mark";
-  }
-
   // ── ArchiCAD Assembly / Classification ──
   if (
     norm === "archicadassembly" ||
@@ -1340,9 +816,7 @@ function classifyAssemblyProperty(rawPropName) {
     norm === "advancesteelassemblymark" ||
     norm === "asassemblymark" ||
     norm === "asmark" ||
-    norm === "advancesteelmark" ||
-    norm === "singlepartmark" ||
-    norm === "mainpartmark"
+    norm === "advancesteelmark"
   ) {
     return "mark";
   }
@@ -1368,12 +842,8 @@ function classifyAssemblyProperty(rawPropName) {
   if (/^ass?e?m(?:bly)?[\s_.-]?pos(?:ition)?$/i.test(cleanName)) return "pos";
   if (/^ass?e?m(?:bly)?[\s_.-]?mark$/i.test(cleanName)) return "mark";
   if (/^ass?e?m(?:bly)?[\s_.-]?name$/i.test(cleanName)) return "name";
-  if (/^main[\s_.-]?part[\s_.-]?pos(?:ition)?$/i.test(cleanName)) return "pos";
   if (/^ass?e?m(?:bly)?[\s_.-]?pos(?:ition)?[\s_.-]?code$/i.test(cleanName)) return "code";
   if (/^pos(?:ition)?[\s_.-]?code$/i.test(cleanName)) return "code";
-  if (/^ass?e?m(?:bly)?[\s_.-]?desc(?:ription)?$/i.test(cleanName)) return "name";
-  if (/^type[\s_.-]?mark$/i.test(cleanName)) return "mark";
-  if (/^single[\s_.-]?part[\s_.-]?mark$/i.test(cleanName)) return "mark";
 
   // Cast unit patterns (Tekla concrete cast unit naming)
   if (/^cast[\s_.-]?unit[\s_.-]?mark$/i.test(cleanName)) return "mark";
@@ -1394,14 +864,6 @@ function classifyAssemblyProperty(rawPropName) {
   if (/^(?:ass?e?m(?:bly)?[\s_./\\-]?)?cast[\s_.-]?unit[\s_.-]?weight$/i.test(cleanName)) return "weight";
   if (/^total[\s_.-]?(?:assembly[\s_.-]?)?weight$/i.test(cleanName)) return "weight";
 
-  // ── Classification system patterns (any software) ──
-  if (/^classification[\s_.-]?(?:code|number|ref)$/i.test(cleanName)) return "code";
-  if (/^classification[\s_.-]?(?:name|desc|title)$/i.test(cleanName)) return "name";
-  if (/^uniformat[\s_.-]?(?:code|number|id)$/i.test(cleanName)) return "code";
-  if (/^omniclass[\s_.-]?(?:code|number|id)$/i.test(cleanName)) return "code";
-  if (/^uniclass[\s_.-]?(?:code|number|id)$/i.test(cleanName)) return "code";
-  if (/^masterformat[\s_.-]?(?:code|number|id)$/i.test(cleanName)) return "code";
-
   return null;
 }
 
@@ -1409,15 +871,19 @@ function classifyAssemblyProperty(rawPropName) {
 // Uses ASSEMBLY_POS as unique instance identifier (unique per physical assembly in Tekla)
 function assignAssemblyInstances() {
   for (const obj of allObjects) {
-    if (obj.assemblyPos) {
+    const parent = assemblyMembershipMap.get(objectKey(obj));
+    if (parent) {
+      obj.assemblyInstanceId = parent;
+    } else if (obj.assemblyPos) {
       obj.assemblyInstanceId = `${obj.modelId}:pos_${obj.assemblyPos}`;
-    } else if (obj.assemblyName) {
-      obj.assemblyInstanceId = `${obj.modelId}:aname_${obj.assemblyName}`;
-    } else if (obj.assembly) {
-      obj.assemblyInstanceId = `${obj.modelId}:name_${obj.assembly}`;
     } else {
       obj.assemblyInstanceId = "";
     }
+    if (obj.isAssemblyParent || obj.ifcClass.toLowerCase() === "ifcelementassembly") obj.partRole = "Assembly";
+    else if (obj.isTeklaBolt) obj.partRole = "Bu-lông / phụ kiện";
+    else if (obj.isMainPart) obj.partRole = "Chi tiết chính";
+    else if (parent) obj.partRole = "Chi tiết trong cụm";
+    else obj.partRole = "Độc lập";
   }
 
   const uniqueInstances = new Set(allObjects.filter(o => o.assemblyInstanceId).map(o => o.assemblyInstanceId));
@@ -1440,6 +906,7 @@ async function buildAssemblyHierarchyMap(models) {
 
   if (!viewerRef || !models || models.length === 0) return;
 
+  const knownClasses = new Map(allObjects.map((obj) => [objectKey(obj), obj.ifcClass]));
   for (const model of models) {
     const modelId = model.id || model;
     try {
@@ -1470,8 +937,7 @@ async function buildAssemblyHierarchyMap(models) {
         [0],
         HierarchyType.SpatialHierarchy,
         true,
-      );
-      if (!spatialRootNodes || spatialRootNodes.length === 0) continue;
+      ).catch(() => []);
 
       // Walk spatial tree to fill hierarchyParentMap for all nodes
       function walkSpatialTree(nodes, parentNode) {
@@ -1491,7 +957,7 @@ async function buildAssemblyHierarchyMap(models) {
         }
       }
 
-      walkSpatialTree(spatialRootNodes, null);
+      walkSpatialTree(spatialRootNodes || [], null);
 
       // 2) Build assembly membership from element-assembly hierarchy
       const assemblyRootNodes = await viewerRef.getHierarchyChildren(
@@ -1506,7 +972,8 @@ async function buildAssemblyHierarchyMap(models) {
       // Walk assembly tree to fill assembly membership maps
       function walkAssemblyTree(nodes) {
         for (const node of nodes) {
-          const nodeClass = (node.class || "").toLowerCase();
+          const className = node.class || knownClasses.get(objectKey({ modelId, id: node.id })) || "";
+          const nodeClass = className.toLowerCase();
 
           // Strategy 1: IfcElementAssembly → explicit assembly grouping
           if (nodeClass === "ifcelementassembly" || nodeClass.includes("elementassembly")) {
@@ -1520,7 +987,7 @@ async function buildAssemblyHierarchyMap(models) {
             assemblyNodeInfoMap.set(assemblyKey, {
               id: node.id,
               name: node.name || "",
-              class: node.class || "",
+              class: className,
               modelId: modelId,
               // These will be filled from parsed object properties later
               assemblyPos: "",
@@ -1581,294 +1048,65 @@ async function buildAssemblyHierarchyMap(models) {
 // "inherited values" — something TC web shows but doesn't expose via API.
 // ══════════════════════════════════════════════════════════════════════════════
 async function fetchAssemblyContainerProperties() {
-  if (!viewerRef || assemblyNodeInfoMap.size === 0) return;
-
-  console.log(`[AssemblyFetch] Fetching properties for ${assemblyNodeInfoMap.size} IfcElementAssembly containers...`);
-
-  // Group assembly nodes by modelId for batch fetching
-  const byModel = new Map(); // modelId → [{ key, nodeInfo }]
-  for (const [key, nodeInfo] of assemblyNodeInfoMap) {
-    const modelId = nodeInfo.modelId;
-    if (!byModel.has(modelId)) byModel.set(modelId, []);
-    byModel.get(modelId).push({ key, nodeInfo });
+  const byKey = new Map(allObjects.map((obj) => [objectKey(obj), obj]));
+  const missingByModel = new Map();
+  for (const [key, node] of assemblyNodeInfoMap) {
+    if (byKey.get(key)?.metadataStatus === "Đã đọc") continue;
+    if (!missingByModel.has(node.modelId)) missingByModel.set(node.modelId, new Map());
+    missingByModel.get(node.modelId).set(node.id, {
+      id: node.id, class: node.class, product: { name: node.name },
+    });
   }
-
-  let totalFetched = 0;
-  let enrichedCount = 0;
-  let withPos = 0, withName = 0, withCode = 0;
-
-  for (const [modelId, entries] of byModel) {
-    // Extract object IDs for this model
-    const objectIds = entries.map(e => e.nodeInfo.id);
-    
-    // Batch fetch (200 per batch for performance)
-    const BATCH_SIZE = 200;
-    for (let i = 0; i < objectIds.length; i += BATCH_SIZE) {
-      const batchIds = objectIds.slice(i, i + BATCH_SIZE);
-      const batchEntries = entries.slice(i, i + BATCH_SIZE);
-      
-      try {
-        const propsArray = await viewerRef.getObjectProperties(modelId, batchIds);
-        if (!propsArray) continue;
-
-        for (let j = 0; j < propsArray.length; j++) {
-          const props = propsArray[j];
-          const entry = batchEntries[j];
-          if (!props || !entry) continue;
-
-          totalFetched++;
-          let foundAny = false;
-
-          // Parse ALL property sets from the container
-          const propertySets = props.properties || [];
-          for (const pSet of propertySets) {
-            const pSetName = pSet.name || "";
-            const properties = pSet.properties || [];
-            for (const prop of properties) {
-              const rawPropName = prop.name || "";
-              const propValue = String(prop.value || "").trim();
-              if (!propValue) continue;
-
-              // Try classification with propName alone first, then with pSet/propName
-              let asmClass = classifyAssemblyProperty(rawPropName);
-              if (!asmClass && pSetName) {
-                asmClass = classifyAssemblyProperty(`${pSetName}/${rawPropName}`);
-              }
-              if (!asmClass) continue;
-
-              if ((asmClass === "pos" || asmClass === "mark") && !entry.nodeInfo.assemblyPos) {
-                entry.nodeInfo.assemblyPos = propValue;
-                withPos++;
-                foundAny = true;
-              }
-              if (asmClass === "mark" && !entry.nodeInfo.assemblyName) {
-                entry.nodeInfo.assemblyName = propValue;
-                withName++;
-                foundAny = true;
-              }
-              if (asmClass === "name" && !entry.nodeInfo.assemblyName) {
-                entry.nodeInfo.assemblyName = propValue;
-                withName++;
-                foundAny = true;
-              }
-              if (asmClass === "code" && !entry.nodeInfo.assemblyPosCode) {
-                entry.nodeInfo.assemblyPosCode = propValue;
-                withCode++;
-                foundAny = true;
-              }
-              if (asmClass === "weight") {
-                const asmW = parseQuantityNumber(propValue);
-                if (!isNaN(asmW) && asmW > 0 && asmW > (entry.nodeInfo.assemblyWeight || 0)) {
-                  entry.nodeInfo.assemblyWeight = asmW;
-                  foundAny = true;
-                }
-              }
-
-              // Also check for weight properties by direct name matching
-              // (catches WEIGHT_NET, NetWeight, GrossWeight on assembly containers)
-              const propNameLower = rawPropName.toLowerCase().replace(/[\s_.\-]/g, "");
-              if (!asmClass && (
-                propNameLower === "weightnet" ||
-                propNameLower === "netweight" ||
-                propNameLower === "grossweight" ||
-                propNameLower === "weight" ||
-                propNameLower === "mass" ||
-                propNameLower === "netmass" ||
-                propNameLower === "grossmass"
-              )) {
-                const w = parseQuantityNumber(propValue);
-                if (!isNaN(w) && w > 0 && w > (entry.nodeInfo.assemblyWeight || 0)) {
-                  entry.nodeInfo.assemblyWeight = w;
-                  foundAny = true;
-                }
-              }
-            }
-          }
-
-          // Also extract from product info
-          if (props.product) {
-            if (!entry.nodeInfo.assemblyName && props.product.name) {
-              entry.nodeInfo.assemblyName = props.product.name;
-              withName++;
-              foundAny = true;
-            }
-          }
-
-          if (foundAny) {
-            enrichedCount++;
-            // Update the assemblyNodeInfoMap
-            assemblyNodeInfoMap.set(entry.key, entry.nodeInfo);
-          }
-        }
-      } catch (e) {
-        console.warn(`[AssemblyFetch] Batch fetch failed for model ${modelId}:`, e);
+  for (const [modelId, entries] of missingByModel) {
+    const ids = [...entries.keys()];
+    for (let start = 0; start < ids.length; start += 100) {
+      const records = await fetchSingleBatchWithRetry(modelId, ids.slice(start, start + 100), entries);
+      for (const obj of records) {
+        const key = objectKey(obj);
+        const previous = byKey.get(key);
+        if (!previous || obj.metadataStatus === "Đã đọc") byKey.set(key, obj);
       }
     }
   }
-
-  console.log(
-    `[AssemblyFetch] Fetched ${totalFetched}/${assemblyNodeInfoMap.size} containers. Enriched: ${enrichedCount}`
-  );
-
-  // ── FALLBACK: Use IfcElementAssembly IFC entity name as assemblyPos ──
-  // In Tekla IFC exports, the IfcElementAssembly node name IS the assembly mark
-  // (e.g., "B-1", "C-2", "PLATE-1"). Even when ASSEMBLY_POS is not exported
-  // as an explicit property, the hierarchy node name contains this information.
-  // This fallback ensures children can still be grouped by assembly.
-  let fallbackCount = 0;
-  for (const [key, nodeInfo] of assemblyNodeInfoMap) {
-    if (!nodeInfo.assemblyPos && nodeInfo.name && nodeInfo.name.trim()) {
-      // Use the IFC entity name as assemblyPos fallback
-      nodeInfo.assemblyPos = nodeInfo.name.trim();
-      fallbackCount++;
-      // Also set assemblyName if empty
-      if (!nodeInfo.assemblyName) {
-        nodeInfo.assemblyName = nodeInfo.name.trim();
-      }
-    }
+  for (const [key, node] of assemblyNodeInfoMap) {
+    const obj = byKey.get(key);
+    if (!obj) continue;
+    node.assemblyPos = obj.assemblyPos;
+    node.assemblyName = obj.assemblyName;
+    node.assemblyPosCode = obj.assemblyPosCode;
+    node.assemblyWeight = obj.assemblyWeight || obj.weight;
   }
-  if (fallbackCount > 0) {
-    console.log(
-      `[AssemblyFetch] ✓ Used IFC entity name as ASSEMBLY_POS fallback for ${fallbackCount}/${assemblyNodeInfoMap.size} containers`
-    );
-  }
+  allObjects = [...byKey.values()];
 }
 
-// ── Enrich objects with assembly info from IFC hierarchy ──
-// Uses cached hierarchy info — no extra API calls.
-// Fixed logic: prevents duplicates in assembly groups and eliminates false "(Không xác định)" entries.
-//
-// Strategy 1: IfcElementAssembly membership → the correct Tekla assembly grouping
-// Strategy 2: Direct parent node from assembly/element hierarchy → inherit parent's assemblyPos
-// Strategy 3: Use secondary assembly properties (assemblyName, assembly)
-// Strategy 4: For assembly nodes themselves, use their own name
-//
-// REMOVED: IFC Class-based grouping (was creating synthetic groups like "Beams", "Columns"
-// that duplicated objects already assigned to real assembly groups)
-async function enrichAssemblyFromHierarchy() {
-  let enrichedFromAssembly = 0;
-  let enrichedFromParent = 0;
-  let enrichedFromName = 0;
-  let skippedAlreadyHas = 0;
-
-  // Build a lookup from objectId to object for quick access
-  const objectMap = new Map();
+function enrichAssemblyFromHierarchy() {
+  const byKey = new Map(allObjects.map((obj) => [objectKey(obj), obj]));
   for (const obj of allObjects) {
-    objectMap.set(`${obj.modelId}:${obj.id}`, obj);
-  }
-
-  for (const obj of allObjects) {
-    if (obj.assemblyPos && obj.assemblyPos.trim()) {
-      skippedAlreadyHas++;
-      continue; // already has valid ASSEMBLY_POS from Tekla properties
-    }
-
-    const objectKey = `${obj.modelId}:${obj.id}`;
-
-    // Strategy 1: Check explicit IfcElementAssembly membership first
-    // This is the most accurate — Tekla exports assembly structure via IfcElementAssembly
-    // NOW ENHANCED: nodeInfo contains actual ASSEMBLY_POS/NAME/CODE fetched from the container
-    const assemblyKey = assemblyMembershipMap.get(objectKey);
-    if (assemblyKey) {
-      const nodeInfo = assemblyNodeInfoMap.get(assemblyKey);
-      if (nodeInfo) {
-        // Priority 1: Use ASSEMBLY_POS fetched directly from the container via API
-        if (nodeInfo.assemblyPos && nodeInfo.assemblyPos.trim()) {
-          obj.assemblyPos = nodeInfo.assemblyPos;
-        }
-        // Priority 2: Use assemblyPos from the parsed container object (if it's in allObjects)
-        else {
-          const assemblyObj = objectMap.get(assemblyKey);
-          if (assemblyObj && assemblyObj.assemblyPos && assemblyObj.assemblyPos.trim()) {
-            obj.assemblyPos = assemblyObj.assemblyPos;
-          }
-        }
-
-        // Use enriched assemblyName (from container API or parsed container object)
-        if (!obj.assemblyName) {
-          const assemblyObj = objectMap.get(assemblyKey);
-          if (nodeInfo.assemblyName && nodeInfo.assemblyName.trim()) {
-            obj.assemblyName = nodeInfo.assemblyName;
-          } else if (assemblyObj && assemblyObj.assemblyName && assemblyObj.assemblyName.trim()) {
-            obj.assemblyName = assemblyObj.assemblyName;
-          }
-        }
-        // Use enriched assemblyPosCode (from container API)
-        if (!obj.assemblyPosCode && nodeInfo.assemblyPosCode) {
-          obj.assemblyPosCode = nodeInfo.assemblyPosCode;
-        }
-        obj.isTekla = true;
-        if (obj.assemblyPos || obj.assemblyName || obj.assemblyPosCode) {
-          enrichedFromAssembly++;
-          continue;
+    const key = objectKey(obj);
+    const spatialParent = hierarchyParentMap.get(key);
+    const spatialKey = spatialParent && objectKey(spatialParent);
+    const spatialClass = (spatialParent?.class || byKey.get(spatialKey)?.ifcClass || "").toLowerCase();
+    if (!obj.level && spatialClass === "ifcbuildingstorey") obj.level = spatialParent.name;
+    if (!assemblyMembershipMap.has(key) && spatialClass === "ifcelementassembly") {
+      const container = byKey.get(spatialKey);
+      if (container) {
+        assemblyMembershipMap.set(key, spatialKey);
+        if (!assemblyChildrenMap.has(spatialKey)) assemblyChildrenMap.set(spatialKey, new Set());
+        assemblyChildrenMap.get(spatialKey).add(obj.id);
+        if (!assemblyNodeInfoMap.has(spatialKey)) {
+          assemblyNodeInfoMap.set(spatialKey, { ...container, class: container.ifcClass });
         }
       }
     }
-
-    // Strategy 2: Use direct parent assembly node from hierarchy.
-    // Do NOT use structural parent names as synthetic assembly values.
-    const parentInfo = hierarchyParentMap.get(objectKey);
-    if (parentInfo && parentInfo.name && parentInfo.name.trim()) {
-      const parentClass = (parentInfo.class || "").toLowerCase();
-      
-      // Only use parent as assembly if it's an assembly or structural element container
-      // NOT spatial structure like IfcBuildingStorey, IfcBuilding, IfcSite
-      const isSpatialStructure = (
-        parentClass.includes("ifcbuilding") && !parentClass.includes("proxy") ||
-        parentClass.includes("ifcsite") ||
-        parentClass.includes("ifcproject") ||
-        parentClass.includes("ifcbuildingstorey") ||
-        parentClass.includes("ifcspace")
-      );
-      
-      const isAssemblyType = (
-        parentClass.includes("assembly") ||
-        parentClass.includes("ifcelementassembly")
-      );
-      
-      if (isAssemblyType) {
-        // Assembly parent — inherit explicit assembly properties only
-        const parentObj = objectMap.get(`${obj.modelId}:${parentInfo.id}`);
-        if (parentObj && parentObj.assemblyPos && parentObj.assemblyPos.trim()) {
-          obj.assemblyPos = parentObj.assemblyPos;
-        }
-        if (parentObj && !obj.assemblyName && parentObj.assemblyName) obj.assemblyName = parentObj.assemblyName;
-        if (parentObj && !obj.assemblyPosCode && parentObj.assemblyPosCode) obj.assemblyPosCode = parentObj.assemblyPosCode;
-        enrichedFromParent++;
-        continue;
-      }
+    const assemblyKey = assemblyMembershipMap.get(key);
+    obj.isAssemblyParent = assemblyChildrenMap.has(key);
+    obj.isAssemblyComponent = Boolean(assemblyKey && assemblyKey !== key);
+    if (!obj.isAssemblyComponent) continue;
+    const parent = assemblyNodeInfoMap.get(assemblyKey);
+    if (!parent) continue;
+    for (const field of ["assemblyName", "assemblyPos", "assemblyPosCode", "assemblyWeight"]) {
+      obj[field] ||= parent[field] || obj[field];
     }
-
-    // Strategy 3: For assembly node objects themselves, use their own name
-    const ifcClass = (obj.ifcClass || "").toLowerCase();
-    if (ifcClass === "ifcelementassembly" || ifcClass.includes("elementassembly")) {
-      if (obj.name && obj.name.trim()) {
-        obj.assemblyPos = obj.name;
-        enrichedFromName++;
-        continue;
-      }
-    }
-
-    // Strategy 4 intentionally removed:
-    // No cross-fill from assemblyName/assembly to assemblyPos to avoid false groups.
-
-    // Strategy 5: Last resort — bolt/fastener objects use their bolt name or type
-    if (!obj.assemblyPos && obj.isTeklaBolt) {
-      const boltIdentifier = obj.boltFullName || obj.boltName || obj.boltStandard || obj.boltType;
-      if (boltIdentifier && boltIdentifier.trim()) {
-        obj.assemblyPos = boltIdentifier;
-        enrichedFromName++;
-        continue;
-      }
-    }
-
-    // Objects without assemblyPos will appear in "(Không xác định)" — that's OK
-    // as long as they DON'T also appear in another group (no duplicates)
-  }
-
-  const total = enrichedFromAssembly + enrichedFromParent + enrichedFromName;
-  if (total > 0) {
-    console.log(`[ObjectExplorer] Enriched from hierarchy: ${enrichedFromAssembly} from IfcElementAssembly, ${enrichedFromParent} from parent, ${enrichedFromName} from names (total: ${total}). Already had assemblyPos: ${skippedAlreadyHas}`);
   }
 }
 
@@ -2298,7 +1536,8 @@ function parseObjectProperties(props, modelId) {
     modelName: "",        // Loaded model / IFC file name
     fullName: "",         // Combined Name [Type]
     smartName: "",        // Smart recognized engineering designation
-    rawProperties: {},    // Flat key-value property lookup for labels & search
+    propertySets: props.properties || [],
+    position: props.position,
     referenceName: "",    // Reference / Reference Name from IFC
     productName: "",      // Product Name
     productObjectType: "", // Product Object Type
@@ -2345,7 +1584,6 @@ function parseObjectProperties(props, modelId) {
     boltTightened: false,
     boltComments: "",
     allBoltProperties: {}, // All detected bolt properties
-    // rawProperties removed for performance
     // ── Density & Weight Source tracking ──
     density: 0,           // kg/m³ — the density used for weight calculation
     densityLabel: "",     // Human-readable label: "Thép", "Bê tông", "Gỗ", "Nhôm"
@@ -2358,6 +1596,7 @@ function parseObjectProperties(props, modelId) {
     revitType: "",        // Type Name (e.g., "W14X48", "Generic - 200mm")
     revitFamilyAndType: "", // Family and Type combined
     revitLevel: "",       // Level (e.g., "Level 1", "Floor 3")
+    revitTypeMark: "",
     revitMark: "",        // Mark (instance identifier in Revit)
     revitPhase: "",       // Phase Created
     revitWorkset: "",     // Workset
@@ -2451,26 +1690,7 @@ function parseObjectProperties(props, modelId) {
       result.isTekla = true;
       if (!result.sourceApp) result.sourceApp = "Tekla";
     }
-    // Revit detection
-    if (
-      setName.includes("revit") ||
-      setNameNorm.startsWith("psetrevit") ||
-      setName === "identity data" ||
-      setName === "structural" ||
-      setName === "dimensions" ||
-      setName === "constraints" ||
-      setName === "mechanical" ||
-      setName === "electrical" ||
-      setName === "plumbing" ||
-      setName === "energy analysis" ||
-      setName === "phasing" ||
-      setName === "ifc parameters" ||
-      setName === "other" ||
-      setName === "construction" ||
-      setName === "analytical properties"
-    ) {
-      if (!result.sourceApp || result.sourceApp === "") result.sourceApp = "Revit";
-    }
+    if (setName.includes("revit")) result.sourceApp ||= "Revit";
     // ArchiCAD detection
     if (
       setName.includes("archicad") ||
@@ -2544,12 +1764,11 @@ function parseObjectProperties(props, modelId) {
       const propType = prop.type;
       const rawPropName = prop.name || "";
 
-      // Store into flat rawProperties (tiết kiệm bộ nhớ cho mô hình lớn 50,000 objects)
-      if (rawPropName && propValue !== undefined && propValue !== null && propValue !== "") {
-        const strVal = String(propValue);
-        if (strVal.length < 150) {
-          result.rawProperties[rawPropName] = propValue;
-        }
+      const sourceName = rawPropName.toLowerCase().replace(/[^a-z]/g, "");
+      if (["authoringapplication", "application", "applicationfullname", "originatingsystem", "sourceapplication", "software"].includes(sourceName)) {
+        const software = String(propValue || "");
+        if (/\btekla\b/i.test(software)) result.sourceApp = "Tekla";
+        else if (/\brevit\b/i.test(software)) result.sourceApp = "Revit";
       }
 
       // ── IFC Type Properties (e.g. Ifc Beam Type, Ifc Column Type, Ifc Member Type, etc.) ──
@@ -2632,13 +1851,7 @@ function parseObjectProperties(props, modelId) {
         if (asmClass === "pos" && !result.assemblyPos) {
           result.assemblyPos = asmVal;
         } else if (asmClass === "mark") {
-          // ASSEMBLY_MARK / cast unit mark → sets BOTH assemblyPos AND assemblyName
-          if (!result.assemblyPos) {
-            result.assemblyPos = asmVal;
-          }
-          if (!result.assemblyName) {
-            result.assemblyName = asmVal;
-          }
+          result.assemblyPos ||= asmVal;
         } else if (asmClass === "name" && !result.assemblyName) {
           result.assemblyName = asmVal;
         } else if (asmClass === "code" && !result.assemblyPosCode) {
@@ -2887,7 +2100,8 @@ function parseObjectProperties(props, modelId) {
       }
 
       // ── Revit-specific Property Extraction ──
-      if (setName === "identity data" || setName.includes("revit") || setNameNorm.startsWith("psetrevit")) {
+      if (setName === "identity data" || setName.includes("revit") ||
+          ["constraints", "construction", "phasing"].includes(setName)) {
         if (propName === "category" && !result.revitCategory) {
           result.revitCategory = String(propValue || "");
         }
@@ -2900,6 +2114,7 @@ function parseObjectProperties(props, modelId) {
         if ((propName === "type" || propNameNorm === "typename" || propName === "type name") && !result.revitType) {
           result.revitType = String(propValue || "");
         }
+        if (propNameNorm === "typemark" && !result.revitTypeMark) result.revitTypeMark = String(propValue ?? "");
         if ((propName === "mark" || propNameNorm === "instancemark") && !result.revitMark) {
           result.revitMark = String(propValue || "");
         }
@@ -2916,10 +2131,10 @@ function parseObjectProperties(props, modelId) {
       }
 
       // ── Revit Assembly Code / Description (can appear in multiple psets) ──
-      if (propNameNorm === "assemblycode" && !result.classification) {
+      if (/^(assemblycode|(uniformat|omniclass|uniclass|classification)(code|number))$/.test(propNameNorm) && !result.classification) {
         result.classification = String(propValue || "");
       }
-      if (propNameNorm === "assemblydescription" && !result.classificationName) {
+      if (/^(assemblydescription|(uniformat|omniclass|uniclass|classification)(description|name|title))$/.test(propNameNorm) && !result.classificationName) {
         result.classificationName = String(propValue || "");
       }
 
@@ -3070,6 +2285,7 @@ function parseObjectProperties(props, modelId) {
         propNameNormForPart === "partpos" ||
         propNameNormForPart === "partposition" ||
         propNameNormForPart === "partmark" ||
+        ["mainpartpos", "mainpartposition", "mainpartmark", "singlepartmark"].includes(propNameNormForPart) ||
         propName === "part_pos" ||
         propName === "part pos"
       ) {
@@ -3106,6 +2322,11 @@ function parseObjectProperties(props, modelId) {
       }
     }
   }
+
+  if (!result.sourceApp && result.revitFamily && (result.revitType || result.revitFamilyAndType)) {
+    result.sourceApp = "Revit";
+  }
+  if (result.sourceApp === "Tekla") result.isTekla = true;
 
   // Fallback: use product description as assembly (generic) if still empty
   if (!result.assembly && props.product && props.product.description) {
@@ -3153,10 +2374,10 @@ function parseObjectProperties(props, modelId) {
   if (!result.name) result.name = `Object #${props.id}`;
 
   // Calculate weight from volume if not provided
-  // Fixed density for all objects: 7850 kg/m³
   {
-    const density = 7850;
-    const densityLabel = "Thép";
+    const steel = /\b(?:steel|stainless|a36|a572|a992|ss400|s235|s275|s355|s450)\b|thép/i.test(result.material);
+    const density = steel ? 7850 : 0;
+    const densityLabel = steel ? "Thép" : "";
     // Store density info on every object for transparency
     result.density = density;
     result.densityLabel = densityLabel;
@@ -3188,14 +2409,14 @@ function parseObjectProperties(props, modelId) {
     if (result.netArea > 0 && result.grossArea === 0) result.grossArea = result.netArea;
     if (result.grossArea > 0 && result.netArea === 0) result.netArea = result.grossArea;
 
-    if (result.weight === 0 && result.volume > 0) {
+    if (density && result.weight === 0 && result.volume > 0) {
       result.weight = result.volume * density;
       result.weightSource = "calculated";
     }
-    if (result.netWeight === 0 && result.netVolume > 0) {
+    if (density && result.netWeight === 0 && result.netVolume > 0) {
       result.netWeight = result.netVolume * density;
     }
-    if (result.grossWeight === 0 && result.grossVolume > 0) {
+    if (density && result.grossWeight === 0 && result.grossVolume > 0) {
       result.grossWeight = result.grossVolume * density;
     }
 
@@ -3208,69 +2429,81 @@ function parseObjectProperties(props, modelId) {
   return result;
 }
 
-// ── Search ──
-function onSearchInput(e) {
-  const query = e.target.value.trim();
-  document.getElementById("search-clear-btn").style.display = query
-    ? "block"
-    : "none";
-
-  clearTimeout(searchTimeout);
-  searchTimeout = setTimeout(() => {
-    if (!query) {
-      filteredObjects = [...allObjects];
-    } else {
-      const q = query.toLowerCase();
-      filteredObjects = allObjects.filter(
-        (o) =>
-          o.name.toLowerCase().includes(q) ||
-          o.assembly.toLowerCase().includes(q) ||
-          o.assemblyPos.toLowerCase().includes(q) ||
-          o.assemblyName.toLowerCase().includes(q) ||
-          o.assemblyPosCode.toLowerCase().includes(q) ||
-          (o.assemblyDisplayName && o.assemblyDisplayName.toLowerCase().includes(q)) ||
-          o.group.toLowerCase().includes(q) ||
-          o.type.toLowerCase().includes(q) ||
-          o.material.toLowerCase().includes(q) ||
-          o.ifcClass.toLowerCase().includes(q) ||
-          (o.profile && o.profile.toLowerCase().includes(q)) ||
-          (o.ifcType && o.ifcType.toLowerCase().includes(q)) ||
-          (o.typeName && o.typeName.toLowerCase().includes(q)) ||
-          (o.fullName && o.fullName.toLowerCase().includes(q)) ||
-          (o.modelName && o.modelName.toLowerCase().includes(q)) ||
-          (o.referenceName && o.referenceName.toLowerCase().includes(q)) ||
-          (o.boltStandard && o.boltStandard.toLowerCase().includes(q)) ||
-          (o.boltFullName && o.boltFullName.toLowerCase().includes(q)) ||
-          (o.boltName && o.boltName.toLowerCase().includes(q)) ||
-          (o.boltType && o.boltType.toLowerCase().includes(q)) ||
-          (o.productName && o.productName.toLowerCase().includes(q)) ||
-          // Multi-software properties
-          (o.sourceApp && o.sourceApp.toLowerCase().includes(q)) ||
-          (o.revitCategory && o.revitCategory.toLowerCase().includes(q)) ||
-          (o.revitFamily && o.revitFamily.toLowerCase().includes(q)) ||
-          (o.revitType && o.revitType.toLowerCase().includes(q)) ||
-          (o.revitFamilyAndType && o.revitFamilyAndType.toLowerCase().includes(q)) ||
-          (o.revitLevel && o.revitLevel.toLowerCase().includes(q)) ||
-          (o.revitMark && o.revitMark.toLowerCase().includes(q)) ||
-          (o.archicadLayer && o.archicadLayer.toLowerCase().includes(q)) ||
-          (o.classification && o.classification.toLowerCase().includes(q)) ||
-          (o.classificationName && o.classificationName.toLowerCase().includes(q)) ||
-          (o.level && o.level.toLowerCase().includes(q)) ||
-          (o.description && o.description.toLowerCase().includes(q)) ||
-          (o.tag && o.tag.toLowerCase().includes(q)),
-      );
+// ── Search and filters ──
+function refreshFilterFields(row) {
+  const select = row.querySelector(".object-filter-field");
+  const previous = select.value;
+  const groups = filterGroups.map(([name, fields]) => {
+    const group = document.createElement("optgroup");
+    group.label = name;
+    for (const [key, label, numeric] of fields) {
+      const option = new Option(label, key);
+      option.dataset.numeric = numeric ? "true" : "false";
+      group.append(option);
     }
-    updateSummary();
-    renderTree();
-  }, 250);
+    return group;
+  });
+  select.replaceChildren(...groups);
+  if (previous && ![...select.options].some((option) => option.value === previous)) {
+    select.add(new Option(row.dataset.fieldLabel || previous, previous));
+  }
+  select.value = previous || "assemblyPos";
+  row.dataset.fieldLabel = select.selectedOptions[0]?.textContent || "";
+}
+
+function addFilterRow() {
+  const row = document.createElement("div");
+  row.className = "object-filter-row";
+  row.innerHTML = '<select class="object-filter-field" aria-label="Thuộc tính"></select>' +
+    '<select class="object-filter-operator" aria-label="Điều kiện">' +
+    '<option value="eq">Bằng</option><option value="contains">Chứa</option>' +
+    '<option value="gte">≥</option><option value="lte">≤</option>' +
+    '<option value="exists">Có giá trị</option><option value="missing">Thiếu giá trị</option></select>' +
+    '<input class="object-filter-value" aria-label="Giá trị" placeholder="Giá trị" autocomplete="off">' +
+    '<button type="button" class="icon-btn" aria-label="Xóa điều kiện">×</button>';
+  refreshFilterFields(row);
+  const value = row.querySelector("input");
+  row.addEventListener("input", onSearchInput);
+  row.addEventListener("change", () => {
+    const operator = row.querySelector(".object-filter-operator").value;
+    row.dataset.fieldLabel = row.querySelector(".object-filter-field").selectedOptions[0]?.textContent || "";
+    value.disabled = operator === "exists" || operator === "missing";
+    applyObjectFilters();
+  });
+  row.querySelector("button").addEventListener("click", () => {
+    row.remove();
+    applyObjectFilters();
+  });
+  document.getElementById("object-filter-rows").append(row);
+}
+
+function onSearchInput() {
+  clearTimeout(searchTimeout);
+  searchTimeout = setTimeout(applyObjectFilters, 175);
+}
+
+function applyObjectFilters() {
+  clearTimeout(searchTimeout);
+  const query = document.getElementById("search-input").value;
+  document.getElementById("search-clear-btn").style.display = query ? "block" : "none";
+  const filters = [...document.querySelectorAll(".object-filter-row")].flatMap((row) => {
+    const select = row.querySelector(".object-filter-field");
+    const operator = row.querySelector(".object-filter-operator").value;
+    const value = row.querySelector("input").value.trim();
+    if (!select.value || (!value && operator !== "exists" && operator !== "missing")) return [];
+    return [{ field: select.value, operator, value, numeric: select.selectedOptions[0]?.dataset.numeric === "true" }];
+  });
+  filteredObjects = filterObjects(catalogObjects, query, filters);
+  treePage = 0;
+  document.getElementById("select-filter-results").disabled = filteredObjects.length === 0;
+  updateSummary();
+  renderTree();
+  window.dispatchEvent(new CustomEvent("objects-filtered", { detail: filteredObjects }));
 }
 
 function clearSearch() {
   document.getElementById("search-input").value = "";
-  document.getElementById("search-clear-btn").style.display = "none";
-  filteredObjects = [...allObjects];
-  updateSummary();
-  renderTree();
+  applyObjectFilters();
 }
 
 // ── Check if groupBy mode should use assembly container grouping ──
@@ -3426,7 +2659,7 @@ function buildAssemblyContainerGroupsForTree(objects, groupBy) {
   );
 
   // ── Build the grouped result ──
-  const assemblyGroups = {};
+  const assemblyGroups = Object.create(null);
 
   for (const obj of objects) {
     const assemblyValue = obj[fieldKey] || "(Không xác định)";
@@ -3538,95 +2771,28 @@ window._cascadeToggle = function(el, containerClass) {
 // Shows IfcElementAssembly containers as PRIMARY items with their OWN quantities.
 // Each container = 1 group in the tree, expandable to show children.
 // ══════════════════════════════════════════════════════════════════════════════
-function renderAssemblyContainerTree(groupBy) {
+function renderAssemblyContainerTree(groupBy, objects) {
   const containers = savedAssemblyContainers;
-  if (!containers || containers.length === 0) {
-    return `<div class="placeholder"><div class="placeholder-icon">📦</div><p>Không tìm thấy IfcElementAssembly nào</p><p class="placeholder-sub">Model có thể không có assembly container</p></div>`;
-  }
-
-  // Get current search query to filter containers too
-  const searchQuery = (document.getElementById("search-input")?.value || "").trim().toLowerCase();
-
+  const matched = new Set(objects.map(objectKey));
   const fmtW = (w) => w >= 1000 ? (w / 1000).toFixed(2) + " tấn" : w.toFixed(2) + " kg";
   const fmtV = (v) => v > 0 ? v.toFixed(6) + " m³" : "—";
   const fmtA = (a) => a > 0 ? a.toFixed(4) + " m²" : "—";
-
-  // Build a lookup: containerKey → children (from allObjects)
   const containerChildrenLookup = new Map();
+  const grouped = new Set();
+  const sortedContainers = [];
   for (const container of containers) {
-    const containerKey = `${container.modelId}:${container.id}`;
-    const childIds = assemblyChildrenMap.get(containerKey);
-    const children = [];
-    if (childIds) {
-      for (const childId of childIds) {
-        const childObj = allObjects.find(o => o.modelId === container.modelId && o.id === childId);
-        if (childObj) children.push(childObj);
-      }
-    }
-    containerChildrenLookup.set(containerKey, children);
+    const key = objectKey(container);
+    const children = getAssemblyChildren(container.modelId, container.id)
+      .filter((child) => matched.has(objectKey(child)) && !child.isAssemblyContainer &&
+        getAssemblyContainerForObject(child)?.id === container.id);
+    if (matched.has(key)) children.unshift(container);
+    if (!children.length) continue;
+    for (const child of children) grouped.add(objectKey(child));
+    sortedContainers.push(container);
+    containerChildrenLookup.set(key, children);
   }
-
-  // Find orphan objects (not in any container)
-  const allContainerChildIds = new Set();
-  for (const [, children] of containerChildrenLookup) {
-    for (const child of children) {
-      allContainerChildIds.add(`${child.modelId}:${child.id}`);
-    }
-  }
-  const orphanObjects = filteredObjects.filter(obj => !allContainerChildIds.has(`${obj.modelId}:${obj.id}`));
-
-  // Sort containers by assemblyName then assemblyPos
-  let sortedContainers = [...containers].sort((a, b) => {
-    const nameA = (a.assemblyName || a.name || "").toLowerCase();
-    const nameB = (b.assemblyName || b.name || "").toLowerCase();
-    if (nameA !== nameB) return nameA.localeCompare(nameB);
-    const posA = (a.assemblyPos || "").toLowerCase();
-    const posB = (b.assemblyPos || "").toLowerCase();
-    return posA.localeCompare(posB);
-  });
-
-  // Filter containers by search query
-  // Search checks: 1) container properties, 2) nodeInfo, 3) children properties
-  if (searchQuery) {
-    sortedContainers = sortedContainers.filter(c => {
-      const containerKey = `${c.modelId}:${c.id}`;
-
-      // Level 1: Check container's own properties
-      const containerSearch = [
-        c.name || "",
-        c.assemblyName || "",
-        c.assemblyPos || "",
-        c.assemblyPosCode || "",
-        c.assembly || "",
-      ].join(" ").toLowerCase();
-      if (containerSearch.includes(searchQuery)) return true;
-
-      // Level 2: Check assemblyNodeInfoMap (may have values container doesn't)
-      const nodeInfo = assemblyNodeInfoMap.get(containerKey);
-      if (nodeInfo) {
-        const nodeSearch = [
-          nodeInfo.name || "",
-          nodeInfo.assemblyPos || "",
-          nodeInfo.assemblyName || "",
-          nodeInfo.assemblyPosCode || "",
-        ].join(" ").toLowerCase();
-        if (nodeSearch.includes(searchQuery)) return true;
-      }
-
-      // Level 3: Check children's assembly properties
-      const children = containerChildrenLookup.get(containerKey) || [];
-      for (const child of children) {
-        const childSearch = [
-          child.assemblyPos || "",
-          child.assemblyName || "",
-          child.assemblyPosCode || "",
-        ].join(" ").toLowerCase();
-        if (childSearch.includes(searchQuery)) return true;
-      }
-
-      return false;
-    });
-  }
+  sortedContainers.sort((a, b) => (a.assemblyName || a.name).localeCompare(b.assemblyName || b.name) ||
+    (a.assemblyPos || "").localeCompare(b.assemblyPos || ""));
 
   let html = "";
 
@@ -3671,12 +2837,6 @@ function renderAssemblyContainerTree(groupBy) {
 
     // Container stats row (volume + area)
     html += `<div class="tree-items">`;
-    if (containerVolume > 0 || containerArea > 0) {
-      html += `<div class="tree-item" style="opacity:0.7; cursor:default; padding-left:36px; font-size:11px; color:var(--text-muted);">`;
-      html += `<span>📐 V: ${fmtV(containerVolume)} &nbsp;|&nbsp; 📏 A: ${fmtA(containerArea)}</span>`;
-      html += `</div>`;
-    }
-
     // Children
     for (const obj of children) {
       html += renderTreeItemHtml(obj, groupBy);
@@ -3685,6 +2845,18 @@ function renderAssemblyContainerTree(groupBy) {
     html += `</div></div>`;
   }
 
+
+  const orphans = objects.filter((obj) => !grouped.has(objectKey(obj)));
+  if (orphans.length) {
+    const allChecked = orphans.every((obj) => selectedIds.has(objectKey(obj)));
+    html += `<div class="tree-group" data-group="__orphans__">
+      <div class="tree-group-header">
+        <input type="checkbox" class="tree-group-checkbox" aria-label="Chọn đối tượng không thuộc Assembly" ${allChecked ? "checked" : ""} />
+        <span class="tree-toggle" onclick="_cascadeToggle(this,'tree-group')">▼</span>
+        <span class="tree-group-name" onclick="_cascadeToggle(this,'tree-group')">Ngoài Assembly</span>
+        <span class="tree-group-count">${orphans.length}</span>
+      </div><div class="tree-items">${orphans.map((obj) => renderTreeItemHtml(obj, groupBy)).join("")}</div></div>`;
+  }
   return html;
 }
 
@@ -3693,9 +2865,15 @@ function renderTree() {
   const container = document.getElementById("object-tree");
   const groupBy = document.getElementById("group-by-select").value;
 
-  if (filteredObjects.length === 0) {
-    container.innerHTML = "";
-    showPlaceholder();
+  const offset = treePage * TREE_PAGE_SIZE;
+  const treeObjects = filteredObjects.slice(offset, offset + TREE_PAGE_SIZE);
+  document.getElementById("objects-prev-page").disabled = treePage === 0;
+  document.getElementById("objects-next-page").disabled = offset + treeObjects.length >= filteredObjects.length;
+  document.getElementById("objects-page-number").textContent = treeObjects.length
+    ? (offset + 1) + "–" + (offset + treeObjects.length) + " / " + filteredObjects.length
+    : "0";
+  if (treeObjects.length === 0) {
+    container.innerHTML = `<div class="placeholder"><p>${catalogObjects.length ? "Không có đối tượng khớp bộ lọc" : "Đang chờ mô hình 3D"}</p></div>`;
     return;
   }
 
@@ -3712,7 +2890,7 @@ function renderTree() {
     // Each container shows its OWN weight/volume/area.
     // Expandable to see children inside.
     // ══════════════════════════════════════════════════════════════════════════
-    html = renderAssemblyContainerTree(groupBy);
+    html = renderAssemblyContainerTree(groupBy, treeObjects);
   } else if (useAssemblyGrouping) {
     // ══════════════════════════════════════════════════════════════════════════
     // ── Assembly container grouping ──
@@ -3722,7 +2900,7 @@ function renderTree() {
     //       Level 3: Children (actual objects)
     //     Direct children (not in IfcElementAssembly)
     // ══════════════════════════════════════════════════════════════════════════
-    const assemblyGroups = buildAssemblyContainerGroupsForTree(filteredObjects, groupBy);
+    const assemblyGroups = buildAssemblyContainerGroupsForTree(treeObjects, groupBy);
     const groupIcon = getAssemblyGroupIcon(groupBy);
     const sortedGroupKeys = Object.keys(assemblyGroups).sort();
 
@@ -3819,8 +2997,8 @@ function renderTree() {
     }
   } else {
     // ── Standard single-level grouping ──
-    const groups = {};
-    for (const obj of filteredObjects) {
+    const groups = Object.create(null);
+    for (const obj of treeObjects) {
       const key = getGroupKey(obj, groupBy) || "(Không xác định)";
       if (!groups[key]) groups[key] = [];
       groups[key].push(obj);
@@ -4308,7 +3486,7 @@ function expandAll() {
 function getGroupKey(obj, groupBy) {
   switch (groupBy) {
     case "assemblyName":
-      return obj.assemblyName || obj.assembly || "(Không xác định)";
+      return obj.assemblyName || "(Không xác định)";
     case "assemblyPos":
       return obj.assemblyPos || "(Không xác định)";
     case "assemblyPosCode":
@@ -4329,6 +3507,8 @@ function getGroupKey(obj, groupBy) {
       return obj.referenceName || "(Không xác định)";
     case "ifcClass":
       return obj.ifcClass || "(Không xác định)";
+    case "sourceApp": case "modelName": case "level": case "revitCategory": case "revitFamily": case "revitType": case "partPos":
+      return obj[groupBy] || "(Không xác định)";
     default:
       return obj.assemblyDisplayName || obj.assembly;
   }
@@ -4344,232 +3524,30 @@ async function applyHighlightColors() {
 }
 
 // Sync panel selection to TC viewer (one-way: panel → viewer)
-async function syncSelectionToViewer() {
-  const modelMap = buildModelMap();
-
-  // Update lastViewerSelectionKey so polling dedup won't re-trigger scroll
-  const currentUids = Array.from(selectedIds).sort().join(",");
-  lastViewerSelectionKey = currentUids;
-
-  try {
-    isSyncingFromViewer = true;
-
-    if (selectedIds.size === 0) {
-      await viewerRef.setSelection({ modelObjectIds: [] }, "set");
-    } else {
-      await viewerRef.setSelection(
-        {
-          modelObjectIds: Object.entries(modelMap).map(([modelId, ids]) => ({
-            modelId,
-            objectRuntimeIds: ids,
-          })),
-        },
-        "set",
-      );
-    }
-  } catch (e) {
-    console.warn("[ObjectExplorer] setSelection failed:", e);
-  } finally {
-    // Keep flag on for 200ms to absorb the echo event
-    setTimeout(() => {
-      isSyncingFromViewer = false;
-    }, 200);
-    // Clear panel flag after polling interval
-    setTimeout(() => {
-      selectionFromPanel = false;
-    }, 3000);
-  }
-}
-
-
-
-
-// ── Isolate ──
-// Build an expanded model map that includes BOTH selected objects
-// AND their parent IfcElementAssembly containers (for assembly selection).
-// When any child of an assembly is selected, ALL siblings in the same
-// assembly are also included — giving full "assembly selection" isolation.
-function buildModelMapWithAssemblyContainers() {
-  const map = {};
-
-  // Helper to add an ID to the map
-  function addToMap(modelId, objectId) {
-    if (!map[modelId]) map[modelId] = new Set();
-    if (!isNaN(objectId)) map[modelId].add(objectId);
-  }
-
-  // Collect all assembly container keys that have at least one selected child
-  const touchedAssemblyKeys = new Set();
-
-  // Step 1: Add all selected child object IDs + detect touched assemblies
-  for (const uid of selectedIds) {
-    const idx = uid.indexOf(":");
-    const modelId = uid.substring(0, idx);
-    const objectId = parseInt(uid.substring(idx + 1));
-    addToMap(modelId, objectId);
-
-    // If this child belongs to an assembly, mark the assembly as touched
-    const assemblyKey = assemblyMembershipMap.get(uid);
-    if (assemblyKey) {
-      touchedAssemblyKeys.add(assemblyKey);
-    }
-  }
-
-  // Step 2: For each touched assembly, add the container ID + ALL child IDs
-  for (const assemblyKey of touchedAssemblyKeys) {
-    const asmIdx = assemblyKey.indexOf(":");
-    const asmModelId = assemblyKey.substring(0, asmIdx);
-    const asmObjectId = parseInt(assemblyKey.substring(asmIdx + 1));
-
-    // Add the assembly container itself
-    addToMap(asmModelId, asmObjectId);
-
-    // Add ALL children of this assembly (siblings of the selected child)
-    const childIds = assemblyChildrenMap.get(assemblyKey);
-    if (childIds) {
-      for (const childId of childIds) {
-        addToMap(asmModelId, childId);
+// Serialize viewer writes so a slow request cannot overwrite a more recent selection.
+function syncSelectionToViewer() {
+  const version = ++selectionSyncVersion;
+  const modelObjectIds = Object.entries(buildModelMap()).map(([modelId, ids]) => ({
+    modelId, objectRuntimeIds: ids,
+  }));
+  const key = [...selectedIds].sort().join(",");
+  isSyncingFromViewer = true;
+  selectionSyncQueue = selectionSyncQueue.then(async () => {
+    if (version !== selectionSyncVersion) return;
+    try {
+      await viewerRef.setSelection({ modelObjectIds }, "set");
+      lastViewerSelectionKey = key;
+    } catch (error) {
+      lastViewerSelectionKey = null;
+      console.warn("[ObjectExplorer] Could not set viewer selection", error);
+    } finally {
+      if (version === selectionSyncVersion) {
+        isSyncingFromViewer = false;
+        selectionFromPanel = false;
       }
     }
-  }
-
-  // Step 3: Property-based assembly matching
-  // For selected objects that have assemblyPos/assemblyName but are NOT in
-  // assemblyMembershipMap, find other objects in the SAME assembly by
-  // matching property values, and include their assembly containers.
-  const selectedAssemblyPosValues = new Set();
-  const selectedAssemblyNameValues = new Set();
-
-  // Build lookup map for O(1) access
-  const objLookup = new Map();
-  for (const obj of allObjects) {
-    objLookup.set(`${obj.modelId}:${obj.id}`, obj);
-  }
-
-  for (const uid of selectedIds) {
-    const obj = objLookup.get(uid);
-    if (!obj) continue;
-
-    // Collect assembly values from ALL selected objects (not just unmapped ones)
-    // This ensures we match assembly siblings even when some are mapped and some aren't
-    if (obj.assemblyPos && obj.assemblyPos !== "(Không xác định)") {
-      selectedAssemblyPosValues.add(obj.assemblyPos);
-    }
-    if (obj.assemblyName && obj.assemblyName !== "(Không xác định)") {
-      selectedAssemblyNameValues.add(obj.assemblyName);
-    }
-  }
-
-
-  // For each unmatched assembly value, find ALL other objects with the same value
-  // AND find matching assembly containers from assemblyNodeInfoMap
-  if (selectedAssemblyPosValues.size > 0 || selectedAssemblyNameValues.size > 0) {
-    // Add matching objects from allObjects
-    for (const obj of allObjects) {
-      const uid = `${obj.modelId}:${obj.id}`;
-      if (selectedIds.has(uid)) continue; // already added
-
-      const posMatch = obj.assemblyPos && selectedAssemblyPosValues.has(obj.assemblyPos);
-      const nameMatch = obj.assemblyName && selectedAssemblyNameValues.has(obj.assemblyName);
-
-      if (posMatch || nameMatch) {
-        addToMap(obj.modelId, obj.id);
-
-        // Also include the assembly container for this matched object
-        const asmKey = assemblyMembershipMap.get(uid);
-        if (asmKey) {
-          touchedAssemblyKeys.add(asmKey);
-          const asmIdx2 = asmKey.indexOf(":");
-          addToMap(asmKey.substring(0, asmIdx2), parseInt(asmKey.substring(asmIdx2 + 1)));
-        }
-      }
-    }
-
-    // Add matching assembly containers from assemblyNodeInfoMap
-    for (const [containerKey, nodeInfo] of assemblyNodeInfoMap) {
-      const posMatch = nodeInfo.assemblyPos && selectedAssemblyPosValues.has(nodeInfo.assemblyPos);
-      const nameMatch = nodeInfo.assemblyName && selectedAssemblyNameValues.has(nodeInfo.assemblyName);
-
-      if (posMatch || nameMatch) {
-        addToMap(nodeInfo.modelId, nodeInfo.id);
-        touchedAssemblyKeys.add(containerKey);
-
-        // Also add ALL children of this matching container
-        const childIds = assemblyChildrenMap.get(containerKey);
-        if (childIds) {
-          for (const childId of childIds) {
-            addToMap(nodeInfo.modelId, childId);
-          }
-        }
-      }
-    }
-  }
-
-  // Step 4: Reverse lookup — check ALL assembly containers to see if any
-  // of their children are selected (catches cases missed by Step 1)
-  for (const [containerKey, childIds] of assemblyChildrenMap) {
-    if (touchedAssemblyKeys.has(containerKey)) continue; // already processed
-
-    let hasSelectedChild = false;
-    const nodeInfo = assemblyNodeInfoMap.get(containerKey);
-    const containerModelId = nodeInfo ? nodeInfo.modelId : "";
-
-    for (const childId of childIds) {
-      const childUid = `${containerModelId}:${childId}`;
-      if (selectedIds.has(childUid)) {
-        hasSelectedChild = true;
-        break;
-      }
-    }
-
-    if (hasSelectedChild && containerModelId) {
-      // Add the container itself
-      const containerIdx = containerKey.indexOf(":");
-      const containerId = parseInt(containerKey.substring(containerIdx + 1));
-      addToMap(containerModelId, containerId);
-
-      // Add ALL children of this container
-      for (const childId of childIds) {
-        addToMap(containerModelId, childId);
-      }
-    }
-  }
-
-  // Step 5: Include saved assembly containers that match by assembly properties
-  // These IfcElementAssembly entities were removed from allObjects but their
-  // entity IDs are still valid in the viewer — needed for isolate to work correctly
-  for (const container of savedAssemblyContainers) {
-    const containerUid = `${container.modelId}:${container.id}`;
-
-    // Check if any selected object belongs to this container
-    const containerChildIds = assemblyChildrenMap.get(containerUid);
-    if (containerChildIds) {
-      for (const childId of containerChildIds) {
-        if (selectedIds.has(`${container.modelId}:${childId}`)) {
-          addToMap(container.modelId, container.id);
-          break;
-        }
-      }
-    }
-
-    // Also check by matching assemblyPos/assemblyName
-    if (container.assemblyPos && selectedAssemblyPosValues.has(container.assemblyPos)) {
-      addToMap(container.modelId, container.id);
-    }
-    if (container.assemblyName && selectedAssemblyNameValues.has(container.assemblyName)) {
-      addToMap(container.modelId, container.id);
-    }
-  }
-
-  // Step 6: Convert Sets to Arrays for API compatibility
-  const result = {};
-  for (const [modelId, idSet] of Object.entries(map)) {
-    result[modelId] = Array.from(idSet);
-  }
-
-  console.log(`[ObjectExplorer] buildModelMapWithAssemblyContainers: ${selectedIds.size} selected → ${Object.values(result).reduce((s, a) => s + a.length, 0)} total IDs (${touchedAssemblyKeys.size} assembly containers touched)`);
-
-  return result;
+  });
+  return selectionSyncQueue;
 }
 
 async function toggleIsolate() {
@@ -4596,53 +3574,9 @@ async function toggleIsolate() {
     return;
   }
 
-  // Build model map: use expanded model map that includes assembly containers
-  let modelMap;
-  let totalIds;
-
-  if (selectedIds.size > 0) {
-    modelMap = buildModelMapWithAssemblyContainers();
-    totalIds = Object.values(modelMap).reduce((sum, ids) => sum + ids.length, 0);
-  } else {
-    // No selectedIds — check if we're in Assembly Container mode with checked groups
-    const groupBy = document.getElementById("group-by-select")?.value;
-    if (isAssemblyContainerMode(groupBy)) {
-      // Build model map from checked container group checkboxes
-      const checkedGroups = document.querySelectorAll(".tree-group .tree-group-checkbox:checked");
-      if (checkedGroups.length > 0) {
-        modelMap = {};
-        for (const cb of checkedGroups) {
-          const groupEl = cb.closest(".tree-group");
-          const groupKey = groupEl?.dataset.group;
-          if (!groupKey || groupKey === "__orphans__") continue;
-          
-          const idx = groupKey.indexOf(":");
-          const modelId = groupKey.substring(0, idx);
-          const containerId = parseInt(groupKey.substring(idx + 1));
-          if (!modelMap[modelId]) modelMap[modelId] = [];
-          modelMap[modelId].push(containerId);
-
-          // Add all children from assembly hierarchy
-          const childIds = assemblyChildrenMap.get(groupKey);
-          if (childIds) {
-            for (const childId of childIds) {
-              modelMap[modelId].push(childId);
-            }
-          }
-        }
-        // Deduplicate
-        for (const modelId of Object.keys(modelMap)) {
-          modelMap[modelId] = [...new Set(modelMap[modelId])];
-        }
-        totalIds = Object.values(modelMap).reduce((sum, ids) => sum + ids.length, 0);
-      }
-    }
-  }
-
-  if (!modelMap || !totalIds || totalIds === 0) {
-    console.warn("[ObjectExplorer] No valid entity IDs to isolate");
-    return;
-  }
+  const modelMap = buildModelMap();
+  const totalIds = Object.values(modelMap).reduce((sum, ids) => sum + ids.length, 0);
+  if (!totalIds) return;
 
   const modelEntities = Object.entries(modelMap).map(([modelId, ids]) => ({
     modelId,
@@ -4818,7 +3752,7 @@ function buildTooltip(obj) {
 // Called when user single-clicks or area-selects objects in TC 3D viewer.
 // Simple approach: parse IDs, match against allObjects, update panel UI + stats.
 function handleViewerSelectionChanged(data) {
-  if (!allObjects || allObjects.length === 0) return;
+  if (catalogById.size === 0) return;
 
   try {
     // Step 1: Extract all object IDs from event data
@@ -4827,6 +3761,7 @@ function handleViewerSelectionChanged(data) {
 
     // Handle multiple data formats from TC API
     let entries = null;
+    data = data?.data ?? data;
     if (data && data.modelObjectIds) {
       entries = data.modelObjectIds;
     } else if (Array.isArray(data)) {
@@ -4835,7 +3770,8 @@ function handleViewerSelectionChanged(data) {
       entries = [data];
     }
 
-    if (entries && Array.isArray(entries)) {
+    if (!Array.isArray(entries)) return;
+    {
       for (const entry of entries) {
         if (!entry || !entry.modelId) continue;
         const modelId = entry.modelId;
@@ -4855,16 +3791,8 @@ function handleViewerSelectionChanged(data) {
     if (selKey === lastViewerSelectionKey) return;
     lastViewerSelectionKey = selKey;
 
-    // Step 3: Empty selection → keep panel state (persistent memory)
-    if (incomingUids.size === 0) {
-      console.log(
-        "[ObjectExplorer] Viewer empty selection — keeping panel state",
-      );
-      return;
-    }
-
     // Step 4: Match incoming IDs against our allObjects
-    const knownUids = new Set(allObjects.map((o) => `${o.modelId}:${o.id}`));
+    const knownUids = catalogById;
     const matchedUids = new Set();
     let targetUid = null;
     const unmatchedCount = { count: 0 };
@@ -4880,14 +3808,6 @@ function handleViewerSelectionChanged(data) {
     console.log(
       `[ObjectExplorer] Viewer selection: ${incomingUids.size} IDs, ${matchedUids.size} matched, ${unmatchedCount.count} unmatched`,
     );
-
-    // If zero matches, keep current panel state
-    if (matchedUids.size === 0) {
-      console.log(
-        "[ObjectExplorer] No matching objects in panel for viewer selection",
-      );
-      return;
-    }
 
     // Step 5: Check if selection actually changed (to avoid scroll on polling echo)
     const selectionChanged = (
@@ -5033,7 +3953,7 @@ async function resetAll() {
 
   try {
     // Clear selection
-    await viewerRef.setSelection({ modelObjectIds: [] }, "set");
+    await syncSelectionToViewer();
   } catch (e) {
     /* ignore */
   }
@@ -5056,9 +3976,9 @@ async function resetAll() {
 
 // ── Helpers ──
 function buildModelMap() {
-  const map = {};
+  const map = Object.create(null);
   for (const uid of selectedIds) {
-    const idx = uid.indexOf(":");
+    const idx = uid.lastIndexOf(":");
     const modelId = uid.substring(0, idx);
     const objectId = parseInt(uid.substring(idx + 1));
     if (!map[modelId]) map[modelId] = [];
@@ -5068,19 +3988,6 @@ function buildModelMap() {
 }
 
 function updateSummary() {
-  // Calculate total project stats from ALL filtered objects
-  let projectGrossVolume = 0, projectNetVolume = 0;
-  let projectGrossWeight = 0, projectNetWeight = 0;
-  let projectGrossArea = 0, projectNetArea = 0;
-  for (const obj of filteredObjects) {
-    projectGrossVolume += obj.grossVolume || obj.volume || 0;
-    projectNetVolume += obj.netVolume || obj.volume || 0;
-    projectGrossWeight += obj.grossWeight || obj.weight || 0;
-    projectNetWeight += obj.netWeight || obj.weight || 0;
-    projectGrossArea += obj.grossArea || obj.area || 0;
-    projectNetArea += obj.netArea || 0;
-  }
-
   // Format functions — same as steelStatistics.js
   const fmtVol = (v) => v.toFixed(6) + " m³";
   const fmtArea = (a) => a.toFixed(4) + " m²";
@@ -5105,17 +4012,14 @@ function updateSummary() {
     let totalGrossVolume = 0, totalNetVolume = 0;
     let totalGrossWeight = 0, totalNetWeight = 0;
     let totalGrossArea = 0, totalNetArea = 0;
-    let matchCount = 0;
-    for (const obj of allObjects) {
-      const uid = `${obj.modelId}:${obj.id}`;
-      if (selectedIds.has(uid)) {
+    for (const obj of getSelectedObjects()) {
+      if (!obj.isAssemblyAggregate) {
         totalGrossVolume += obj.grossVolume || obj.volume || 0;
         totalNetVolume += obj.netVolume || obj.volume || 0;
         totalGrossWeight += obj.grossWeight || obj.weight || 0;
         totalNetWeight += obj.netWeight || obj.weight || 0;
         totalGrossArea += obj.grossArea || obj.area || 0;
         totalNetArea += obj.netArea || 0;
-        matchCount++;
       }
     }
 
@@ -5150,15 +4054,6 @@ function showLoading(show, message = null) {
       p.textContent = "Đang quét objects...";
     }
   }
-}
-
-function showPlaceholder() {
-  document.getElementById("tree-placeholder").style.display = "flex";
-}
-
-function hidePlaceholder() {
-  document.getElementById("tree-placeholder").style.display =
-    filteredObjects.length > 0 ? "none" : "flex";
 }
 
 function escHtml(str) {

@@ -38,7 +38,7 @@
       </button>
       <button class="tab-btn" data-tab="labels" id="tab-labels-btn">
         <span class="tab-icon">🏷️</span>
-        <span class="tab-label">Labels</span>
+        <span class="tab-label">3 · Nhãn 3D</span>
       </button>
     </nav>
 
@@ -49,13 +49,23 @@
         <div class="control-bar" id="objects-control-bar">
           <div class="search-wrapper" id="search-wrapper">
             <span class="search-icon">🔍</span>
-            <input type="text" id="search-input" placeholder="Tìm kiếm object..." autocomplete="off" />
+            <input type="text" id="search-input" aria-label="Tìm đối tượng" placeholder="Tìm theo tên, mã hoặc thuộc tính..." autocomplete="off" />
             <button id="search-clear-btn" class="icon-btn" title="Xóa tìm kiếm" style="display:none;">✕</button>
           </div>
           <div class="control-row">
             <label for="group-by-select" class="control-label">Nhóm theo:</label>
             <select id="group-by-select">
               <option value="assemblyContainer">📦 Assembly Container</option>
+              <option value="assemblyName">Assembly Name</option>
+              <option value="assemblyPos">Assembly Pos / Mark</option>
+              <option value="assemblyPosCode">Assembly Position Code</option>
+              <option value="partPos">Part Pos / Mark</option>
+              <option value="sourceApp">Phần mềm nguồn</option>
+              <option value="modelName">Model</option>
+              <option value="level">Tầng</option>
+              <option value="revitCategory">Revit Category</option>
+              <option value="revitFamily">Revit Family</option>
+              <option value="revitType">Revit Type</option>
               <option value="name">Tên</option>
               <option value="profile">Profile Name</option>
               <option value="referenceName">Reference Name</option>
@@ -65,10 +75,19 @@
               <option value="material">Vật liệu</option>
             </select>
           </div>
+          <details class="object-filters">
+            <summary>Lọc theo thuộc tính</summary>
+            <div id="object-filter-rows"></div>
+            <div class="object-filter-actions">
+              <button type="button" class="btn-subtle" id="add-object-filter">Thêm điều kiện</button>
+              <button type="button" class="btn-subtle" id="clear-object-filters">Xóa bộ lọc</button>
+            </div>
+          </details>
         </div>
 
         <!-- Action Bar -->
         <div class="action-bar" id="objects-action-bar">
+          <button type="button" id="select-filter-results" class="action-btn btn-pastel-green" disabled>Chọn kết quả</button>
           <button id="btn-isolate" class="action-btn btn-pastel-orange" title="Chỉ hiển thị đối tượng đã chọn (ẩn tất cả trừ selected)">
             <span>👁️</span> Isolate
           </button>
@@ -97,6 +116,7 @@
             <span class="divider">|</span>
             <span id="groups-count">0 nhóm</span>
           </div>
+          <p id="object-scan-status" class="object-scan-status" role="status"></p>
           <div class="summary-row summary-stats" id="summary-stats-row" style="display:none">
             <span class="divider" id="stats-divider">|</span>
             <span id="selected-stats" class="summary-stats-grid"></span>
@@ -110,6 +130,11 @@
             <p>Đang chờ model được load...</p>
             <p class="placeholder-sub">Mở file IFC trong Trimble Connect 3D Viewer</p>
           </div>
+        </div>
+        <div class="object-filter-actions label-page-controls">
+          <button type="button" id="objects-prev-page" class="btn-subtle" disabled>Trang trước</button>
+          <span id="objects-page-number" aria-live="polite">0</span>
+          <button type="button" id="objects-next-page" class="btn-subtle" disabled>Trang sau</button>
         </div>
       </div>
 
@@ -129,6 +154,15 @@
             <label for="stats-group-by" class="control-label">Nhóm theo:</label>
             <select id="stats-group-by">
               <option value="assemblyContainer">📦 Assembly Container</option>
+              <option value="assemblyName">Assembly Name</option>
+              <option value="assemblyPos">Assembly Pos / Mark</option>
+              <option value="assemblyPosCode">Assembly Position Code</option>
+              <option value="partPos">Part Pos / Mark</option>
+              <option value="sourceApp">Phần mềm nguồn</option>
+              <option value="modelName">Model</option>
+              <option value="level">Tầng</option>
+              <option value="revitCategory">Revit Category</option>
+              <option value="revitFamily">Revit Family</option>
               <option value="name">Tên</option>
               <option value="profile">Profile Name</option>
               <option value="referenceName">Reference Name</option>
@@ -155,11 +189,17 @@
               <span class="toggle-slider"></span>
               <span>Toàn bộ dự án</span>
             </label>
+            <label for="stats-filter-scope">Phạm vi</label>
+            <select id="stats-filter-scope">
+              <option value="selection">Toàn bộ / đã chọn</option>
+              <option value="filtered">Kết quả lọc</option>
+            </select>
           </div>
         </div>
       </div>
 
       <!-- Compact Stats Strip -->
+      <p id="stats-quantity-status" class="object-scan-status" role="status"></p>
       <div class="stats-strip" id="stats-cards">
         <div class="stats-strip-counters">
           <div class="strip-count bg-pastel-pink" id="card-total-objects" style="padding: 8px 12px; border-radius: 8px;">
@@ -205,7 +245,7 @@
           <button id="btn-export-all" class="action-btn export" title="Xuất toàn bộ dự án ra Excel">
             <span>📥</span> Xuất Excel (Tất cả)
           </button>
-          <button id="btn-export-selected" class="action-btn export-secondary" title="Xuất đối tượng đã chọn ra Excel">
+          <button id="btn-export-selected" class="action-btn export-secondary" title="Xuất đối tượng đã chọn hoặc kết quả lọc ra Excel">
             <span>📥</span> Xuất Excel (Đã chọn)
           </button>
         </div>
@@ -257,7 +297,7 @@
           <div class="control-row">
             <label for="label-field-select" class="control-label">Hiển thị:</label>
             <select id="label-field-select">
-              <option value="smartName" selected>✨ Tên nhận diện thông minh (Smart Recognition - Đề xuất)</option>
+              <option value="smartName" selected>Tên và thông tin cấu kiện</option>
               <option value="ifcType">🏢 IFC Type / Tiết diện chung (Beam / Member / Column Type)</option>
               <option value="ifcBeamType">🪵 Ifc Beam Type (Dầm)</option>
               <option value="ifcMemberType">🏗️ Ifc Member Type (Thanh kết cấu)</option>
@@ -268,8 +308,8 @@
               <option value="profile">📏 Profile / Tiết diện (HSS, W, IPE...)</option>
               <option value="name">🏷️ Tên Object</option>
               <option value="material">🪨 Vật liệu (STEEL, Concrete...)</option>
-              <option value="assemblyName">🏗️ Assembly Name / Mark</option>
-              <option value="assemblyPos">📍 Assembly Pos / Part Pos</option>
+              <option value="assemblyName">Assembly Name</option>
+              <option value="assemblyPos">Assembly Pos / Mark</option>
               <option value="assemblyPosCode">🔢 Position Code</option>
               <option value="referenceName">📎 Reference Name</option>
               <option value="ifcClass">🧱 IFC Class</option>
@@ -290,27 +330,35 @@
             <select id="label-scope-select">
               <option value="all">Tất cả objects</option>
               <option value="selected">Chỉ đã chọn</option>
-              <option value="visible">Đang hiển thị (filtered)</option>
+              <option value="filtered">Kết quả lọc ở công cụ Objects</option>
+              <option value="visible">Đang hiển thị trong Viewer</option>
             </select>
           </div>
           <div class="control-row">
             <label class="control-label">Loại cấu kiện:</label>
             <select id="label-category-select">
-              <option value="all" selected>🌐 Tất cả cấu kiện (Hiển thị 100% không sót - Mặc định)</option>
+              <option value="all" selected>Tất cả đối tượng</option>
               <option value="structural">🎯 Khung kết cấu chính (Dầm, Cột, Member, Giằng)</option>
               <option value="beam">🪵 Chỉ Dầm (Beams)</option>
               <option value="column">🏛️ Chỉ Cột (Columns)</option>
               <option value="plate">📐 Chỉ Bản mã / Tấm liên kết (Plates)</option>
               <option value="fastener">🔩 Chỉ Bu-lông &amp; Phụ kiện</option>
+              <option value="assembly">Assembly</option>
+              <option value="wall">Tường</option>
+              <option value="slab">Sàn và mái</option>
+              <option value="opening">Cửa và lỗ mở</option>
+              <option value="mep">MEP</option>
+              <option value="rebar">Cốt thép</option>
+              <option value="space">Không gian và khu vực</option>
+              <option value="other">Loại khác</option>
             </select>
           </div>
           <div class="control-row">
-            <label class="control-label">Tối đa:</label>
+            <label for="label-limit-select" class="control-label">Số nhãn tối đa trên 3D</label>
             <select id="label-limit-select">
-              <option value="300" selected>⚡ 300 cấu kiện (Khuyên dùng - Siêu mượt 60 FPS)</option>
-              <option value="500">500 cấu kiện (Chuẩn)</option>
-              <option value="1000">1,000 cấu kiện (Máy mạnh)</option>
-              <option value="1500">1,500 cấu kiện (Tối đa an toàn WebGL)</option>
+              <option value="16">16</option>
+              <option value="32" selected>32</option>
+              <option value="48">48</option>
             </select>
           </div>
 
@@ -564,18 +612,24 @@
             </div>
             <div class="label-guide-tips">
               <p>💡 <strong>Mẹo:</strong> Nếu cấu kiện không có Profile Name, hệ thống sẽ tự động dùng Tên cấu kiện thay thế để không bị trống nhãn!</p>
-              <p>⚡ <strong>Hiệu năng:</strong> Đặt giới hạn 200 - 500 labels để xoay/zoom mô hình 3D mượt mà nhất.</p>
+              <p>Khi nhiều nhãn ở gần nhau, danh sách bên dưới vẫn cho phép chọn và xem chi tiết từng đối tượng.</p>
             </div>
           </div>
         </div>
 
         <!-- Label List Preview -->
+        <section id="label-object-details" class="label-object-details" aria-label="Thuộc tính đối tượng" hidden></section>
         <div class="label-preview-container" id="label-preview-container" style="display:none">
           <div class="label-preview-header">
             <span>📋 Danh sách Labels đang hiển thị</span>
             <span id="label-preview-count" class="label-preview-badge">0</span>
           </div>
           <div class="label-preview-list" id="label-preview-list">
+          </div>
+          <div class="object-filter-actions label-page-controls">
+            <button type="button" id="label-prev-page" class="btn-subtle" disabled>Trang trước</button>
+            <span id="label-page-number" aria-live="polite">0</span>
+            <button type="button" id="label-next-page" class="btn-subtle" disabled>Trang sau</button>
           </div>
         </div>
       </div>

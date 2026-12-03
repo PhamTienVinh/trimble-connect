@@ -1,5 +1,7 @@
 import {
   getAllObjects,
+  getFilteredObjects,
+  getAssemblyContainerForObject,
   getSelectedObjects,
   getSelectedIds,
   getAssemblyContainers,
@@ -8,10 +10,10 @@ import {
   getSavedAssemblyContainers,
   getModelNames,
 } from "./objectExplorer.js";
-import { exportToExcel } from "./excelExport.js";
+import { objectKey } from "./objectCatalog.js";
 
 // ── Constants ──
-const STEEL_DENSITY = 7850; // kg/m³
+
 
 // ── State ──
 let apiRef = null;
@@ -26,6 +28,9 @@ export function initSteelStatistics(api, viewer) {
   // Listen for data from objectExplorer
   window.addEventListener("objects-scanned", (e) => {
     updateStatistics();
+  });
+  window.addEventListener("tab-changed", (event) => {
+    if (event.detail === "statistics") updateStatistics();
   });
 
   // UI bindings are set up below after setupColumnToggle()
@@ -79,7 +84,19 @@ export function initSteelStatistics(api, viewer) {
     toggleContainerSearchVisibility();
   }
 
-  document.getElementById("stats-all-toggle").addEventListener("change", updateStatistics);
+  const scope = document.getElementById("stats-filter-scope");
+  const allToggle = document.getElementById("stats-all-toggle");
+  const exportButton = document.getElementById("btn-export-selected");
+  allToggle.addEventListener("change", updateStatistics);
+  scope.addEventListener("change", () => {
+    const filtered = scope.value === "filtered";
+    allToggle.disabled = filtered;
+    exportButton.lastChild.textContent = filtered ? " Xuất kết quả lọc" : " Xuất đã chọn";
+    updateStatistics();
+  });
+  window.addEventListener("objects-filtered", () => {
+    if (scope.value === "filtered") updateStatistics();
+  });
   document.getElementById("btn-export-all").addEventListener("click", () => exportExcel(false));
   document.getElementById("btn-export-selected").addEventListener("click", () => exportExcel(true));
 
@@ -167,7 +184,7 @@ function buildAssemblyGroupedData(enrichedObjects, groupBy) {
     }
   }
 
-  const assemblyGroups = {};
+  const assemblyGroups = Object.create(null);
 
   for (const obj of enrichedObjects) {
     const assemblyValue = obj[fieldKey] || "(Không xác định)";
@@ -232,70 +249,32 @@ function buildAssemblyGroupedData(enrichedObjects, groupBy) {
 
 // ── Update Statistics ──
 function updateStatistics() {
-  const showAll = document.getElementById("stats-all-toggle").checked;
+  if (!document.getElementById("tab-statistics").classList.contains("active")) return;
+  const objects = readStatsScope();
   const groupBy = document.getElementById("stats-group-by").value;
-
-  const selIds = getSelectedIds();
-  let objects;
-  if (showAll) {
-    objects = getAllObjects();
-  } else {
-    objects = getSelectedObjects();
-  }
-  if (!objects || objects.length === 0) {
+  if (!objects.length) {
     clearStats();
     return;
   }
 
-  objects = objects.filter(is3DObjectWithDimensions);
-
-  if (objects.length === 0) {
-    clearStats();
-    return;
-  }
-
-  // Calculate totals
   let totalNetVolume = 0, totalGrossVolume = 0;
   let totalNetWeight = 0, totalGrossWeight = 0;
   let totalGrossArea = 0, totalNetArea = 0;
-
+  let missingQuantity = 0;
   const enriched = objects.map((obj) => {
-    let netVol = obj.netVolume || obj.volume || 0;
-    let grossVol = obj.grossVolume || obj.volume || 0;
-    let netWt = obj.netWeight || obj.weight || 0;
-    let grossWt = obj.grossWeight || obj.weight || 0;
-    let grossArea = obj.grossArea || obj.area || 0;
-    let netArea = obj.netArea || 0;
-
-    if (netWt === 0 && netVol > 0) {
-      netWt = netVol * STEEL_DENSITY;
-    }
-    if (grossWt === 0 && grossVol > 0) {
-      grossWt = grossVol * STEEL_DENSITY;
-    }
-
-    totalNetVolume += netVol;
-    totalGrossVolume += grossVol;
-    totalNetWeight += netWt;
-    totalGrossWeight += grossWt;
-    totalGrossArea += grossArea;
-    totalNetArea += netArea;
-
-    return {
-      ...obj,
-      netVolume: netVol,
-      grossVolume: grossVol,
-      netWeight: netWt,
-      grossWeight: grossWt,
-      grossArea,
-      netArea,
-      volume: netVol,
-      weight: netWt,
-      area: grossArea,
-      density: obj.density || STEEL_DENSITY,
-      weightSource: obj.weightSource || (netWt > 0 && obj.weight === 0 ? "calculated" : (netWt > 0 ? "ifc" : "")),
-    };
+    const row = toStatisticsObject(obj);
+    totalNetVolume += row.netVolume;
+    totalGrossVolume += row.grossVolume;
+    totalNetWeight += row.netWeight;
+    totalGrossWeight += row.grossWeight;
+    totalGrossArea += row.grossArea;
+    totalNetArea += row.netArea;
+    if (!row.isAssemblyContainer && ![row.volume, row.area, row.weight].some(Boolean)) missingQuantity++;
+    return row;
   });
+  document.getElementById("stats-quantity-status").textContent = missingQuantity
+    ? missingQuantity.toLocaleString("vi-VN") + " đối tượng chưa có khối lượng, diện tích hoặc thể tích"
+    : "";
 
   currentData = enriched;
 
@@ -316,7 +295,7 @@ function updateStatistics() {
   }
 
   // ── Standard flat grouping ──
-  const groups = {};
+  const groups = Object.create(null);
   for (const obj of enriched) {
     const key = getGroupKey(obj, groupBy) || "(Không xác định)";
     if (!groups[key]) {
@@ -583,50 +562,30 @@ function renderStatsTable(groups, totalNetVolume, totalGrossVolume, totalNetWeig
 function renderContainerStatsTable(enrichedObjects, totalNetVolume, totalGrossVolume, totalNetWeight, totalGrossWeight, totalGrossArea, totalNetArea) {
   const tbody = document.getElementById("stats-table-body");
   const tfoot = document.getElementById("stats-table-footer");
-  const containers = getSavedAssemblyContainers();
-
-  // Remove assembly weight header if exists
-  const thead = document.querySelector("#stats-table thead tr");
-  if (thead) {
-    const asmHeader = thead.querySelector(".asm-weight-header");
-    if (asmHeader) asmHeader.remove();
-  }
-
-  if (!containers || containers.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px;">Không tìm thấy IfcElementAssembly container</td></tr>`;
-    tfoot.innerHTML = "";
-    const el = document.getElementById("stat-total-groups");
-    if (el) el.textContent = "0";
-    return;
-  }
-
-  // Build children lookup + compute V/A/W from children
+  const lookup = new Map(enrichedObjects.map((obj) => [objectKey(obj), obj]));
+  const containers = [];
   const containerChildrenMap_local = new Map();
   const allContainerChildKeys = new Set();
-  const containerVAW = new Map(); // containerKey → { weight, volume, area }
+  const containerVAW = new Map();
 
-  for (const container of containers) {
-    const containerKey = `${container.modelId}:${container.id}`;
-    const childIds = getAssemblyChildren(container.modelId, container.id);
-    containerChildrenMap_local.set(containerKey, childIds);
+  const header = document.querySelector("#stats-table thead .asm-weight-header");
+  if (header) header.remove();
 
-    let totalW = 0, totalV = 0, totalA = 0;
-    for (const child of childIds) {
-      allContainerChildKeys.add(`${child.modelId}:${child.id}`);
-      const enriched = enrichedObjects.find(e => e.modelId === child.modelId && e.id === child.id);
-      if (enriched) {
-        totalW += enriched.netWeight || enriched.weight || 0;
-        totalV += enriched.netVolume || enriched.volume || 0;
-        totalA += enriched.grossArea || enriched.area || 0;
-      }
+  for (const container of getSavedAssemblyContainers()) {
+    const key = objectKey(container);
+    const children = getAssemblyChildren(container.modelId, container.id)
+      .filter((child) => !child.isAssemblyContainer && getAssemblyContainerForObject(child)?.id === container.id)
+      .map((child) => lookup.get(objectKey(child))).filter(Boolean);
+    if (!children.length && !lookup.has(key)) continue;
+    containers.push(container);
+    if (lookup.has(key)) allContainerChildKeys.add(key);
+    containerChildrenMap_local.set(key, children);
+    const totals = { netVolume: 0, grossVolume: 0, netArea: 0, grossArea: 0, netWeight: 0, grossWeight: 0 };
+    for (const child of children) {
+      allContainerChildKeys.add(objectKey(child));
+      for (const field of Object.keys(totals)) totals[field] += child[field];
     }
-    // Fallback to container's own values if children sum = 0
-    if (totalW === 0 && totalV === 0) {
-      totalW = container.weight || container.assemblyWeight || 0;
-      totalV = container.volume || 0;
-      totalA = container.area || 0;
-    }
-    containerVAW.set(containerKey, { weight: totalW, volume: totalV, area: totalA });
+    containerVAW.set(key, totals);
   }
 
   // Sort containers
@@ -638,12 +597,11 @@ function renderContainerStatsTable(enrichedObjects, totalNetVolume, totalGrossVo
   });
 
   let bodyHtml = "";
-  let containerTotalWeight = 0, containerTotalVolume = 0, containerTotalArea = 0;
 
   for (const container of sorted) {
     const containerKey = `${container.modelId}:${container.id}`;
     const children = containerChildrenMap_local.get(containerKey) || [];
-    const vaw = containerVAW.get(containerKey) || { weight: 0, volume: 0, area: 0 };
+    const vaw = containerVAW.get(containerKey);
 
     const asmName = container.assemblyName || "";
     const asmPos = container.assemblyPos || "";
@@ -660,9 +618,6 @@ function renderContainerStatsTable(enrichedObjects, totalNetVolume, totalGrossVo
     if (asmPosCode) displayParts.push(`[${asmPosCode}]`);
     const displayName = displayParts.join(" | ") || `Container ${container.id}`;
 
-    containerTotalWeight += vaw.weight;
-    containerTotalVolume += vaw.volume;
-    containerTotalArea += vaw.area;
 
     // Container header row with checkbox
     bodyHtml += `<tr class="stats-group-header container-selectable" data-assembly-group="${escHtml(containerKey)}" data-container-key="${escHtml(containerKey)}" data-search-text="${escHtml(searchText)}" data-model-id="${escHtml(container.modelId)}" data-object-id="${container.id}">`;
@@ -672,18 +627,17 @@ function renderContainerStatsTable(enrichedObjects, totalNetVolume, totalGrossVo
     bodyHtml += `<strong>📦 ${escHtml(displayName)}</strong>`;
     bodyHtml += `</td>`;
     bodyHtml += `<td><strong>${formatNumber(children.length)}</strong></td>`;
-    bodyHtml += `<td class="col-gross"><strong>${formatVolume(vaw.volume)}</strong></td>`;
-    bodyHtml += `<td class="col-net"><strong>${formatVolume(vaw.volume)}</strong></td>`;
-    bodyHtml += `<td class="col-gross"><strong>${formatArea(vaw.area)}</strong></td>`;
-    bodyHtml += `<td class="col-net"><strong>${formatArea(vaw.area)}</strong></td>`;
-    bodyHtml += `<td class="col-gross"><strong>${formatWeight(vaw.weight)}</strong></td>`;
-    bodyHtml += `<td class="col-net"><strong>${formatWeight(vaw.weight)}</strong></td>`;
+    bodyHtml += `<td class="col-gross"><strong>${formatVolume(vaw.grossVolume)}</strong></td>`;
+    bodyHtml += `<td class="col-net"><strong>${formatVolume(vaw.netVolume)}</strong></td>`;
+    bodyHtml += `<td class="col-gross"><strong>${formatArea(vaw.grossArea)}</strong></td>`;
+    bodyHtml += `<td class="col-net"><strong>${formatArea(vaw.netArea)}</strong></td>`;
+    bodyHtml += `<td class="col-gross"><strong>${formatWeight(vaw.grossWeight)}</strong></td>`;
+    bodyHtml += `<td class="col-net"><strong>${formatWeight(vaw.netWeight)}</strong></td>`;
     bodyHtml += `</tr>`;
 
     // Children rows
     for (const child of children) {
-      const enrichedChild = enrichedObjects.find(e => e.modelId === child.modelId && e.id === child.id);
-      const cObj = enrichedChild || child;
+      const cObj = child;
       bodyHtml += `<tr class="stats-child-row" data-assembly-group="${escHtml(containerKey)}" data-container-key="${escHtml(containerKey)}">`;
       bodyHtml += `<td class="stats-child-name">─ ${escHtml(cObj.name || "(Không tên)")}</td>`;
       bodyHtml += `<td>1</td>`;
@@ -804,95 +758,40 @@ function filterContainerRows(query) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Container Checkbox Changed → select in 3D + update V/A/W summary ──
 // ══════════════════════════════════════════════════════════════════════════════
-window._onContainerCheckboxChanged = function() {
+function checkedContainerSelector() {
   const checkedBoxes = document.querySelectorAll(".container-checkbox:checked");
+  const scope = new Set(currentData.map(objectKey));
+  const byModel = new Map();
   const checkedKeys = new Set();
-  const modelMap = new Map(); // modelId → Set of IDs
-
-  for (const cb of checkedBoxes) {
-    const key = cb.dataset.containerKey;
-    checkedKeys.add(key);
-    const row = cb.closest("tr");
+  for (const box of checkedBoxes) {
+    const row = box.closest("tr");
     const modelId = row?.dataset.modelId;
-    const objectId = parseInt(row?.dataset.objectId);
-    if (modelId && !isNaN(objectId)) {
-      if (!modelMap.has(modelId)) modelMap.set(modelId, new Set());
-      modelMap.get(modelId).add(objectId);
-
-      // Add raw child IDs (from hierarchy map, always available)
-      const childIds = getAssemblyChildIds(modelId, objectId);
-      for (const childId of childIds) {
-        modelMap.get(modelId).add(childId);
-      }
-
-      // Also add children from allObjects
-      const children = getAssemblyChildren(modelId, objectId);
-      for (const child of children) {
-        if (!modelMap.has(child.modelId)) modelMap.set(child.modelId, new Set());
-        modelMap.get(child.modelId).add(child.id);
-      }
+    const id = Number(row?.dataset.objectId);
+    if (!modelId || !Number.isInteger(id)) continue;
+    const key = objectKey({ modelId, id });
+    checkedKeys.add(key);
+    if (!byModel.has(modelId)) byModel.set(modelId, new Set());
+    const ids = byModel.get(modelId);
+    if (scope.has(key)) ids.add(id);
+    for (const child of getAssemblyChildren(modelId, id)) {
+      if (getAssemblyContainerForObject(child)?.id === id && scope.has(objectKey(child))) ids.add(child.id);
     }
   }
+  const modelObjectIds = [...byModel].filter(([, ids]) => ids.size)
+    .map(([modelId, ids]) => ({ modelId, objectRuntimeIds: [...ids] }));
+  return { checkedKeys, modelObjectIds };
+}
 
-  // Highlight selected rows
-  document.querySelectorAll("tr.container-selectable").forEach(row => {
-    const key = row.dataset.containerKey;
-    row.classList.toggle("container-selected", checkedKeys.has(key));
+window._onContainerCheckboxChanged = function () {
+  const { checkedKeys, modelObjectIds } = checkedContainerSelector();
+  document.querySelectorAll("tr.container-selectable").forEach((row) => {
+    row.classList.toggle("container-selected", checkedKeys.has(row.dataset.containerKey));
   });
-
-  // Update V/A/W summary from selected containers
-  if (checkedKeys.size > 0) {
-    let selWeight = 0, selVolume = 0, selArea = 0;
-    for (const cb of checkedBoxes) {
-      const row = cb.closest("tr");
-      const cells = row.querySelectorAll("td");
-      if (cells.length >= 8) {
-        selVolume += parseFloat(cells[2].textContent) || 0;
-        selArea += parseFloat(cells[4].textContent) || 0;
-        selWeight += parseFloat(cells[6].textContent) || 0;
-      }
-    }
-
-    if (document.getElementById("stat-total-gross-volume")) document.getElementById("stat-total-gross-volume").textContent = formatVolume(selVolume);
-    if (document.getElementById("stat-total-net-volume")) document.getElementById("stat-total-net-volume").textContent = formatVolume(selVolume);
-    if (document.getElementById("stat-total-gross-area")) document.getElementById("stat-total-gross-area").textContent = formatArea(selArea);
-    if (document.getElementById("stat-total-net-area")) document.getElementById("stat-total-net-area").textContent = formatArea(selArea);
-    if (document.getElementById("stat-total-gross-weight")) document.getElementById("stat-total-gross-weight").textContent = formatWeight(selWeight);
-    if (document.getElementById("stat-total-net-weight")) document.getElementById("stat-total-net-weight").textContent = formatWeight(selWeight);
-    document.getElementById("stat-total-objects").textContent = formatNumber(checkedKeys.size) + " asm";
-  }
-
-  // Sync to 3D viewer: select container + children
-  const totalIds = Array.from(modelMap.values()).reduce((sum, s) => sum + s.size, 0);
-  console.log(`[Statistics] Container sync → 3D: ${checkedKeys.size} containers, ${totalIds} total IDs, viewerRef=${!!viewerRef}`);
-
-  if (viewerRef && modelMap.size > 0) {
-    const modelObjectIds = [];
-    for (const [modelId, ids] of modelMap) {
-      modelObjectIds.push({
-        modelId,
-        objectRuntimeIds: [...ids],
-      });
-    }
-    console.log("[Statistics] setSelection payload:", JSON.stringify(modelObjectIds.map(m => ({ modelId: m.modelId, count: m.objectRuntimeIds.length, sample: m.objectRuntimeIds.slice(0, 5) }))));
-    viewerRef.setSelection({ modelObjectIds }, "set").then(() => {
-      console.log("[Statistics] ✓ setSelection succeeded");
-    }).catch(e => {
-      console.warn("[Statistics] setSelection failed, trying alternative:", e);
-      // Fallback: try with different format
-      viewerRef.setSelection(modelObjectIds, "set").catch(e2 => {
-        console.warn("[Statistics] Alternative setSelection also failed:", e2);
-      });
-    });
-  } else if (viewerRef) {
-    viewerRef.setSelection({ modelObjectIds: [] }, "set").catch(() => {});
-  }
+  viewerRef?.setSelection({ modelObjectIds }, "set").catch((error) => {
+    console.warn("[Statistics] Could not set viewer selection", error);
+  });
 };
 
-// ══════════════════════════════════════════════════════════════════════════════
-// ── Isolate Selected Containers in 3D ──
-// Includes fallback methods matching objectExplorer's isolate pattern
-// ══════════════════════════════════════════════════════════════════════════════
 let containerIsolateActive = false;
 
 async function isolateSelectedContainers() {
@@ -915,52 +814,19 @@ async function isolateSelectedContainers() {
     return;
   }
 
-  const checkedBoxes = document.querySelectorAll(".container-checkbox:checked");
-  if (checkedBoxes.length === 0) {
-    console.warn("[Statistics] No containers selected to isolate");
-    return;
-  }
-
-  const modelMap = {};
-  for (const cb of checkedBoxes) {
-    const row = cb.closest("tr");
-    const modelId = row?.dataset.modelId;
-    const objectId = parseInt(row?.dataset.objectId);
-    if (modelId && !isNaN(objectId)) {
-      if (!modelMap[modelId]) modelMap[modelId] = new Set();
-      modelMap[modelId].add(objectId);
-
-      // Include children using RAW IDs (don't depend on allObjects)
-      const childIds = getAssemblyChildIds(modelId, objectId);
-      for (const childId of childIds) {
-        modelMap[modelId].add(childId);
-      }
-
-      // Also include children from getAssemblyChildren (objects in allObjects)
-      const children = getAssemblyChildren(modelId, objectId);
-      for (const child of children) {
-        if (!modelMap[child.modelId]) modelMap[child.modelId] = new Set();
-        modelMap[child.modelId].add(child.id);
-      }
-    }
-  }
-
-  const modelEntities = Object.entries(modelMap).map(([modelId, ids]) => ({
+  const { modelObjectIds } = checkedContainerSelector();
+  if (!viewerRef || !modelObjectIds.length) return;
+  const modelEntities = modelObjectIds.map(({ modelId, objectRuntimeIds }) => ({
     modelId,
-    entityIds: [...ids],
+    entityIds: objectRuntimeIds,
   }));
-
-  const totalIds = modelEntities.reduce((sum, m) => sum + m.entityIds.length, 0);
-  console.log(`[Statistics] Attempting isolate: ${checkedBoxes.length} containers → ${totalIds} entities`);
-
-  if (!viewerRef || modelEntities.length === 0) return;
 
   try {
     // Primary method: isolateEntities
     await viewerRef.isolateEntities(modelEntities);
     containerIsolateActive = true;
     if (btn) btn.classList.add("active");
-    console.log(`[Statistics] ✓ Isolated ${checkedBoxes.length} containers (${totalIds} entities)`);
+    console.log(`[Statistics] ✓ Isolated ${modelEntities.length} models`);
   } catch (e) {
     console.warn("[Statistics] isolateEntities failed, trying fallback (setObjectState):", e);
 
@@ -969,16 +835,13 @@ async function isolateSelectedContainers() {
       await viewerRef.setObjectState(undefined, { visible: false });
       await viewerRef.setObjectState(
         {
-          modelObjectIds: Object.entries(modelMap).map(([modelId, ids]) => ({
-            modelId,
-            objectRuntimeIds: [...ids],
-          })),
+          modelObjectIds,
         },
         { visible: true },
       );
       containerIsolateActive = true;
       if (btn) btn.classList.add("active");
-      console.log(`[Statistics] ✓ Fallback isolate succeeded: ${totalIds} entities`);
+      console.log(`[Statistics] Isolated objects in ${modelEntities.length} models`);
     } catch (e2) {
       console.warn("[Statistics] Fallback isolate also failed:", e2);
 
@@ -1075,43 +938,57 @@ function syncViewerSelectionToContainerCheckboxes(detail) {
 
 
 // ── Export Excel ──
-function exportExcel(selectedOnly) {
-  const groupBy = document.getElementById("stats-group-by").value;
-  let data = selectedOnly ? getSelectedObjects() : getAllObjects();
-
-  if (!data || data.length === 0) {
-    console.warn("[Statistics] No data to export");
-    return;
-  }
-
-  data = data.filter(is3DObjectWithDimensions);
-
-  if (data.length === 0) {
-    console.warn("[Statistics] No 3D objects with dimensions to export");
-    return;
-  }
-
-  const enrichedData = data.map((obj) => ({
-    ...obj,
-    weight: obj.weight || (obj.volume > 0 ? obj.volume * STEEL_DENSITY : 0),
-  }));
-
-  exportToExcel(enrichedData, groupBy, selectedOnly, {
-    modelNames: getModelNames(),
-    savedContainers: getSavedAssemblyContainers(),
-    getChildrenFn: getAssemblyChildren,
-  });
+function readStatsScope() {
+  if (document.getElementById("stats-filter-scope").value === "filtered") return getFilteredObjects();
+  return document.getElementById("stats-all-toggle").checked ? getAllObjects() : getSelectedObjects();
 }
 
-// ── Helpers ──
-function is3DObjectWithDimensions(obj) {
-  const hasWeight = obj.weight > 0;
-  const hasArea = obj.area > 0;
-  const hasVolume = obj.volume > 0;
-  const isBolt = obj.isTeklaBolt || false;
-  const isTekla = obj.isTekla || false;
-  const hasRealName = obj.name && !/^Object \d+$/.test(obj.name);
-  return hasWeight || hasArea || hasVolume || isBolt || (isTekla && hasRealName);
+function toStatisticsObject(obj) {
+  const include = !obj.isAssemblyContainer && !obj.isAssemblyAggregate;
+  const volume = include ? obj.volume || 0 : 0;
+  const weight = include ? obj.weight || 0 : 0;
+  const area = include ? obj.area || 0 : 0;
+  return {
+    ...obj,
+    volume,
+    weight,
+    area,
+    netVolume: include ? obj.netVolume || volume : 0,
+    grossVolume: include ? obj.grossVolume || volume : 0,
+    netWeight: include ? obj.netWeight || weight : 0,
+    grossWeight: include ? obj.grossWeight || weight : 0,
+    netArea: include ? obj.netArea || 0 : 0,
+    grossArea: include ? obj.grossArea || area : 0,
+  };
+}
+
+async function exportExcel(selectedOnly) {
+  const groupBy = document.getElementById("stats-group-by").value;
+  const filtered = selectedOnly && document.getElementById("stats-filter-scope").value === "filtered";
+  const data = filtered ? getFilteredObjects() : selectedOnly ? getSelectedObjects() : getAllObjects();
+  if (!data.length) return;
+  const scope = new Set(data.map(objectKey));
+  const childrenByAssembly = new Map();
+  const savedContainers = getSavedAssemblyContainers().filter((container) => {
+    const children = getAssemblyChildren(container.modelId, container.id)
+      .filter((obj) => scope.has(objectKey(obj)) && !obj.isAssemblyContainer &&
+        getAssemblyContainerForObject(obj)?.id === container.id).map(toStatisticsObject);
+    childrenByAssembly.set(objectKey(container), children);
+    return children.length || scope.has(objectKey(container));
+  });
+  const modelNames = getModelNames();
+  try {
+    const { exportToExcel } = await import("./excelExport.js");
+    exportToExcel(data.map(toStatisticsObject), groupBy, selectedOnly, {
+      scopeLabel: filtered ? "Kết quả lọc" : selectedOnly ? "Đã chọn" : "Toàn bộ dự án",
+      modelNames,
+      savedContainers,
+      getChildrenFn: (modelId, id) => childrenByAssembly.get(objectKey({ modelId, id })) || [],
+    });
+  } catch (error) {
+    console.warn("[Statistics] Excel export failed", error);
+    document.getElementById("stats-quantity-status").textContent = "Chưa xuất được Excel. Hãy thử lại.";
+  }
 }
 
 function getGroupKey(obj, groupBy) {
@@ -1126,12 +1003,16 @@ function getGroupKey(obj, groupBy) {
     case "profile": return obj.profile || "(Không xác định)";
     case "referenceName": return obj.referenceName || "(Không xác định)";
     case "ifcClass": return obj.ifcClass || "(Không xác định)";
+    case "sourceApp": case "modelName": case "level": case "revitCategory": case "revitFamily": case "partPos":
+      return obj[groupBy] || "(Không xác định)";
     case "assemblyContainer": return obj.assemblyName || obj.assembly || "(Không xác định)";
     default: return obj.assemblyDisplayName || obj.assembly;
   }
 }
 
 function clearStats() {
+  currentData = [];
+  document.getElementById("stats-quantity-status").textContent = "";
   document.getElementById("stat-total-objects").textContent = "0";
   document.getElementById("stat-total-groups").textContent = "0";
 

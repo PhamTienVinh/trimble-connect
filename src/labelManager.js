@@ -1,41 +1,41 @@
-/**
- * labelManager.js — 3D Label Manager for Trimble Connect Viewer
- *
- * Hiển thị thẻ label (tag) trực tiếp lên từng cấu kiện trên 3D view.
- * Cải tiến toàn diện:
- *   1. Chống crash & lag: Lọc cấu kiện (Dầm & Cột / Khung kết cấu), sắp xếp ưu tiên
- *      theo vai trò kết cấu (Dầm & Cột trước, Bản mã & Bu-lông sau), tải tuần tự mượt (progressive stream)
- *      kèm thanh tiến trình và nút "Dừng tải".
- *   2. Bám dính cấu kiện (Zero Ambiguity): Chân kim dẫn bám đỉnh bề mặt (Leader Stem)
- *      với tâm ghim Bullseye ◉ chạm trực tiếp bề mặt thép; hoặc chế độ bám tâm 3D (Centroid).
- *   3. Phân biệt loại cấu kiện: Tự động tô màu theo loại (Dầm = Xanh, Cột = Lục, Bản mã = Cam)
- *      kèm tiền tố loại rõ ràng ([DẦM] HSS400X400X16, [CỘT] HSS400, [BẢN MÃ] PLT10x120).
- *   4. Tương tác 3D hai chiều: Nhấp bất kỳ nhãn nào trên view 3D (viewer.onIconPicked)
- *      để tự động sáng & chọn cấu kiện trong mô hình và cuộn đến thẻ tương ứng trong checklist!
- */
+// Owns the extension's 3D icons and the corresponding object details panel.
 
 import {
   getAllObjects,
   getSelectedObjects,
   getSelectedIds,
   getFilteredObjects,
-  scanObjects,
 } from "./objectExplorer.js";
 import { onEvent } from "./main.js";
+import { buildFieldCatalog, FILTER_GROUPS, objectKey, readField } from "./objectCatalog.js";
+import { finitePoint, makeProjector, placeLabels } from "./labelLayout.js";
 
-// ── State ──
-let apiRef = null;
+
 let viewerRef = null;
-let labelsVisible = false;
+let labelsEnabled = false;
 let currentLabelField = "smartName";
-let labelScope = "all"; // "all" | "selected" | "visible"
-let labelCategory = "all"; // "all" | "structural" | "beam" | "column" | "plate" | "fastener" (Mặc định: Tất cả)
-let labelLimit = 300; // 300 = Mặc định tối ưu an toàn tuyệt đối, mượt mà 60 FPS, không bao giờ sập WebGL!
-let labeledObjects = []; // { obj, text, subText, position, iconId, isFallback, category }
-let activeIconCount = 0;
-let isLabelLoadingCancelled = false;
-let isLabelLoadingActive = false;
-let pendingObjectsToStream = []; // Danh sách cấu kiện còn lại chờ tải thêm trên mô hình siêu lớn
+let labelScope = "all";
+let labelCategory = "all";
+let labelLimit = 32;
+let labelEpoch = 0;
+let styleRevision = "";
+let camera = null;
+let paused = false;
+let targetsDirty = true;
+let renderTimer = null;
+let rendering = false;
+let renderAgain = false;
+let previewPage = 0;
+let warmIndex = 0;
+let focusedObject = null;
+let targetObjects = [];
+let targetIndex = new Map();
+let nextIconId = 500000000 + Math.floor(Math.random() * 500000000);
+const PREVIEW_PAGE_SIZE = 30;
+const geometryCache = new Map();
+const badgeCache = new Map();
+const activeLabels = new Map();
+const activeByIconId = new Map();
 
 // ── Cấu hình tùy biến nhãn (Mặc định) ──
 const DEFAULT_LABEL_CONFIG = {
@@ -70,12 +70,20 @@ export function classifyObjectCategory(obj) {
   const name = (obj.name || "").toUpperCase();
   const desc = (obj.description || "").toUpperCase();
   const type = (obj.ifcType || obj.typeName || obj.profile || obj.smartName || "").toUpperCase();
+  const revit = (obj.revitCategory || "").toLowerCase();
+  if (obj.isAssemblyContainer || cls === "ifcelementassembly") return "assembly";
+  if (/^ifc(wall|curtainwall)/.test(cls) || /^walls?$/.test(revit)) return "wall";
+  if (/^ifc(slab|roof)/.test(cls) || /^(floors|roofs)$/.test(revit)) return "slab";
+  if (/^ifc(door|window|opening)/.test(cls) || /^(doors|windows)$/.test(revit)) return "opening";
+  if (/^ifc(reinforcing|tendon)/.test(cls) || revit.includes("rebar")) return "rebar";
+  if (/^ifc(space|zone|spatialzone)/.test(cls) || /^(rooms|spaces)$/.test(revit)) return "space";
+  if (/^ifc(flow|duct|pipe|cable|distribution|electric|air|sanitary|light|pump|valve)/.test(cls) ||
+      /^(mechanical|plumbing|electrical|ducts?|pipes?|lighting)\b/.test(revit)) return "mep";
 
   // 1. BU LÔNG & ĐAI ỐC PHẢI XÉT TRƯỚC HẾT (Tránh nhầm đai ốc chân cột thành Cột!)
   if (
     cls.includes("fastener") ||
     cls.includes("bolt") ||
-    cls.includes("accessory") ||
     Boolean(obj.ifcFastenerType) ||
     name.startsWith("NUT") ||
     name.startsWith("BOLT") ||
@@ -168,6 +176,13 @@ export const CATEGORY_COLORS = {
   member: "#7C3AED",   // Tím hoàng gia — Thanh kết cấu / Giằng / Khung dàn
   plate: "#D97706",    // Hổ phách / Cam đồng — Bản mã, Stiffener
   fastener: "#DC2626", // Đỏ — Bu-lông, đai ốc
+  assembly: "#854D0E",
+  wall: "#334155",
+  slab: "#4338CA",
+  opening: "#0F766E",
+  rebar: "#9F1239",
+  space: "#475569",
+  mep: "#0369A1",
   other: "#475569",    // Xám than chì — Cấu kiện khác
 };
 
@@ -178,6 +193,13 @@ export const CATEGORY_LABELS_VI = {
   member: "KẾT CẤU",
   plate: "BẢN MÃ",
   fastener: "BU-LÔNG",
+  assembly: "ASSEMBLY",
+  wall: "TƯỜNG",
+  slab: "SÀN / MÁI",
+  opening: "CỬA / LỖ MỞ",
+  rebar: "CỐT THÉP",
+  space: "KHÔNG GIAN",
+  mep: "MEP",
   other: "CẤU KIỆN",
 };
 
@@ -189,6 +211,13 @@ const CATEGORY_PRIORITY = {
   other: 4,
   plate: 5,
   fastener: 6,
+  assembly: 7,
+  wall: 4,
+  slab: 4,
+  opening: 4,
+  rebar: 6,
+  space: 8,
+  mep: 4,
 };
 
 // ── Biểu tượng Icon đại diện cho từng loại trường ──
@@ -321,38 +350,6 @@ function extractBoundingBox(item) {
 /**
  * Tự động phát hiện tỉ lệ chuyển đổi đơn vị tọa độ (mm -> m)
  */
-function determineUnitScaleFactor(bboxes) {
-  if (labelConfig.unitScale === "mm") return 0.001;
-  if (labelConfig.unitScale === "m") return 1.0;
-
-  // Chế độ "auto": Phân tích kích thước và tọa độ
-  let maxCoord = 0;
-  let maxSpan = 0;
-
-  for (const b of bboxes) {
-    if (!b) continue;
-    const spanX = Math.abs(b.max.x - b.min.x);
-    const spanY = Math.abs(b.max.y - b.min.y);
-    const spanZ = Math.abs(b.max.z - b.min.z);
-    const span = Math.max(spanX, spanY, spanZ);
-    if (span > maxSpan) maxSpan = span;
-
-    const c = Math.max(Math.abs(b.max.x), Math.abs(b.max.y), Math.abs(b.max.z));
-    if (c > maxCoord) maxCoord = c;
-  }
-
-  if (maxSpan > 50 || maxCoord > 500) {
-    console.log(`[LabelManager] Tự động phát hiện MILIMÉT (maxCoord=${maxCoord.toFixed(1)}, maxSpan=${maxSpan.toFixed(1)}). Chuyển đổi mm -> mét (chia 1000).`);
-    return 0.001;
-  }
-
-  console.log(`[LabelManager] Tự động phát hiện MÉT (maxCoord=${maxCoord.toFixed(2)}, maxSpan=${maxSpan.toFixed(2)}). Giữ nguyên 1:1.`);
-  return 1.0;
-}
-
-/**
- * Chuyển đổi mã màu Hex sang RGBA
- */
 function hexToRgba(hex, alpha = 1.0) {
   let cleanHex = (hex || "#2563EB").replace("#", "");
   if (cleanHex.length === 3) {
@@ -484,7 +481,7 @@ function createLabelBadgeCanvas(text, iconSymbol = "🏷️", subText = null, ca
     contentWidth = Math.ceil(tempCtx.measureText(displayStr).width);
   }
 
-  const is2Line = Boolean(displaySubStr) && labelConfig.badgeMode === "card2Line";
+  const is2Line = Boolean(displaySubStr);
   const subFontSize = Math.round(effectiveFontSize * 0.72);
 
   if (is2Line) {
@@ -756,474 +753,335 @@ function renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displ
 /**
  * Khởi tạo Label Manager
  */
+
 export function initLabelManager(api, viewer) {
-  apiRef = api;
   viewerRef = viewer;
-
-  // Lắng nghe khi objects được quét xong từ IFC model
+  document.getElementById("tab-labels-btn").addEventListener("click", () => {
+    if (!labelsEnabled) applyLabels();
+  });
+  document.getElementById("label-prev-page").addEventListener("click", () => changePreviewPage(-1));
+  document.getElementById("label-next-page").addEventListener("click", () => changePreviewPage(1));
   window.addEventListener("objects-scanned", () => {
-    if (labelsVisible) {
-      console.log("[LabelManager] Objects re-scanned, refreshing 3D labels...");
-      applyLabels();
+    geometryCache.clear();
+    const select = document.getElementById("label-field-select");
+    select.querySelectorAll("optgroup").forEach((group) => group.remove());
+    const known = new Set([...select.options].map((option) => option.value));
+    for (const [name, fields] of buildFieldCatalog(getAllObjects())) {
+      const group = document.createElement("optgroup");
+      group.label = name;
+      for (const [key, label] of fields) {
+        if (!known.has(key)) group.append(new Option(label, key));
+      }
+      if (group.children.length) select.append(group);
     }
+    select.value = currentLabelField;
+    if (!select.value) select.value = currentLabelField = "smartName";
+    if (focusedObject) {
+      const key = objectKey(focusedObject);
+      focusedObject = getAllObjects().find((obj) => objectKey(obj) === key) || null;
+      renderObjectDetails();
+    }
+    if (labelsEnabled) applyLabels();
   });
-
-  // Lắng nghe khi selection trên 3D hoặc panel thay đổi
+  window.addEventListener("objects-filtered", () => {
+    if (labelsEnabled && labelScope === "filtered") applyLabels();
+  });
   window.addEventListener("selection-changed", () => {
-    if (labelsVisible && labelScope === "selected") {
-      applyLabels();
+    if (!labelsEnabled) return;
+    const selected = getSelectedIds();
+    if (selected.size === 1) {
+      focusedObject = getSelectedObjects()[0] || null;
+      const index = focusedObject && targetIndex.get(objectKey(focusedObject));
+      if (Number.isInteger(index)) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
+      renderPreviewList();
+      renderObjectDetails();
     }
+    if (labelScope === "selected") applyLabels();
+    else scheduleLabelRender();
   });
-
-  // Lắng nghe sự kiện người dùng nhấp vào PointIcon trên 3D view (Trimble Connect API)
-  onEvent("viewer.onIconPicked", (data) => {
-    handleIconPicked(data);
+  window.addEventListener("resize", () => { if (labelsEnabled) scheduleLabelRender(); });
+  onEvent("viewer.onCameraChanged", (event) => {
+    camera = event?.data || event;
+    if (labelsEnabled) scheduleLabelRender();
   });
+  onEvent("viewer.onModelStateChanged", () => {
+    if (labelsEnabled && labelScope === "visible") applyLabels();
+  });
+  onEvent("viewer.onIconPicked", handleIconPicked);
 
-  // Gắn sự kiện cho các điều khiển UI & bảng tùy biến
   bindUIControls();
   bindCustomizationControls();
   updateLivePreview();
-
-  console.log("[LabelManager] Module initialized successfully");
 }
 
-/**
- * Xử lý khi người dùng nhấp vào một thẻ label trên 3D View
- * -> Tự động highlight sáng cấu kiện trong mô hình và chọn trong danh sách checklist!
- */
-function handleIconPicked(data) {
+function handleIconPicked(event) {
   if (!labelConfig.clickToSelect) return;
-  if (!data) return;
-
-  console.log("[LabelManager] viewer.onIconPicked event:", data);
-
-  const pickedList = Array.isArray(data)
-    ? data
-    : Array.isArray(data.data)
-    ? data.data
-    : [data];
-
-  for (const item of pickedList) {
-    const rawId = item && item.id !== undefined ? item.id : item;
-    const numericId = Number(rawId);
-    if (isNaN(numericId)) continue;
-
-    const match = labeledObjects.find((lo) => lo.iconId === numericId);
-    if (match && match.obj && viewerRef) {
-      const obj = match.obj;
-      console.log(`[LabelManager] ✓ Picked 3D Label #${numericId} -> [${match.category}] ${obj.name} (ID: ${obj.id})`);
-
-      // 1. Highlight sáng cấu kiện trên 3D View
-      viewerRef.setSelection(
-        {
-          modelObjectIds: [
-            {
-              modelId: obj.modelId,
-              objectRuntimeIds: [obj.id],
-            },
-          ],
-        },
-        "set"
-      );
-
-      // 2. Highlight thẻ tương ứng trong checklist ở thanh bên và cuộn tới đó
-      highlightPreviewItem(obj.id);
-
-      // 3. Cập nhật thông báo trạng thái
-      const catLabel = CATEGORY_LABELS_VI[match.category] || "CẤU KIỆN";
-      const statusText = document.getElementById("label-status-text");
-      if (statusText) {
-        statusText.textContent = `🎯 Đã chọn [${catLabel}]: ${match.text} (ID: ${obj.id})`;
-      }
+  const payload = event?.data ?? event;
+  const picks = Array.isArray(payload) ? payload : [payload];
+  for (const pick of picks) {
+    const entry = activeByIconId.get(Number(pick?.id ?? pick));
+    if (entry) {
+      selectLabelObject(entry.obj, false);
       break;
     }
   }
 }
 
-/**
- * Làm nổi bật thẻ tương ứng trong checklist
- */
-function highlightPreviewItem(objectId) {
-  const container = document.getElementById("label-preview-list");
-  if (!container) return;
-
-  container.querySelectorAll(".label-preview-item").forEach((el) => {
-    el.classList.remove("active-selected");
-  });
-
-  const targetEl = container.querySelector(`.label-preview-item[data-object-id="${objectId}"]`);
-  if (targetEl) {
-    targetEl.classList.add("active-selected");
-    targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
-}
-
-/**
- * Hiển thị thẻ label cho danh sách objects
- */
-export async function showLabelsForObjects(objects, field) {
-  if (!viewerRef) {
-    console.warn("[LabelManager] Viewer reference not ready");
-    return;
-  }
-
-  // Đặt lại cờ dừng tải
-  isLabelLoadingCancelled = false;
-  isLabelLoadingActive = true;
-  showStopButton(true);
-
-  // Quét cấu kiện nếu chưa có
-  let targetObjects = objects;
-  if (!targetObjects || targetObjects.length === 0) {
-    updateUIState(0, "Đang quét cấu kiện từ model 3D...");
-    try {
-      await scanObjects();
-      targetObjects = getAllObjects();
-    } catch (e) {
-      console.warn("[LabelManager] Quét cấu kiện thất bại:", e);
-    }
-  }
-
-  if (!targetObjects || targetObjects.length === 0) {
-    console.warn("[LabelManager] Không tìm thấy cấu kiện nào trong model");
-    await clearLabels();
-    updateUIState(0, "Không tìm thấy cấu kiện nào");
-    showStopButton(false);
-    isLabelLoadingActive = false;
-    return;
-  }
-
-  currentLabelField = field || currentLabelField;
-
-  // 1. Lọc theo Scope (Phạm vi)
-  if (labelScope === "selected") {
-    targetObjects = getSelectedObjects();
-    if (!targetObjects || targetObjects.length === 0) {
-      targetObjects = getAllObjects();
-    }
-  } else if (labelScope === "visible") {
-    targetObjects = getFilteredObjects();
-    if (!targetObjects || targetObjects.length === 0) {
-      targetObjects = getAllObjects();
-    }
-  }
-
-  // 2. Lọc theo Loại Cấu Kiện (Category Filter)
-  if (labelCategory === "structural") {
-    // Khung kết cấu chính: Dầm, Cột, Thanh kết cấu (Member), Giằng
-    targetObjects = targetObjects.filter((o) => {
-      const cat = classifyObjectCategory(o);
-      return cat === "beam" || cat === "column" || cat === "member";
-    });
-  } else if (labelCategory === "beam") {
-    targetObjects = targetObjects.filter((o) => {
-      return classifyObjectCategory(o) === "beam" || Boolean(o.ifcBeamType);
-    });
-  } else if (labelCategory === "column") {
-    targetObjects = targetObjects.filter((o) => {
-      return classifyObjectCategory(o) === "column" || Boolean(o.ifcColumnType);
-    });
-  } else if (labelCategory === "plate") {
-    targetObjects = targetObjects.filter((o) => {
-      return classifyObjectCategory(o) === "plate" || Boolean(o.ifcPlateType);
-    });
-  } else if (labelCategory === "fastener") {
-    targetObjects = targetObjects.filter((o) => {
-      return classifyObjectCategory(o) === "fastener" || Boolean(o.ifcFastenerType);
-    });
-  }
-  // MẶC ĐỊNH ("all"): GIỮ NGUYÊN 100% CẤU KIỆN, KHÔNG BỎ QUA BẤT KỲ CẤU KIỆN NÀO!
-
-  // 3. Sắp xếp ưu tiên theo Vai trò Kết cấu (Structural Priority)
-  // ĐẢM BẢO: Dầm & Cột luôn được render đầu tiên trên toàn bộ chiều cao (từ tầng dưới lên đỉnh)
-  targetObjects.sort((a, b) => {
-    const catA = classifyObjectCategory(a);
-    const catB = classifyObjectCategory(b);
-    const prioA = CATEGORY_PRIORITY[catA] || 99;
-    const prioB = CATEGORY_PRIORITY[catB] || 99;
-    if (prioA !== prioB) return prioA - prioB;
-
-    // Cấu kiện lớn/nặng hơn được ưu tiên trước
-    const volA = a.volume || a.weight || 0;
-    const volB = b.volume || b.weight || 0;
-    return volB - volA;
-  });
-
-  const totalMatchingObjects = targetObjects.length;
-
-  // 4. Giới hạn số lượng & Bảo vệ WebGL chống sập trên mô hình siêu lớn (ví dụ 50,000 cấu kiện)
-  const SAFE_WEBGL_MAX = 500;
-  const effectiveLimit = labelLimit > 0 ? Math.min(labelLimit, SAFE_WEBGL_MAX) : SAFE_WEBGL_MAX;
-
-  if (targetObjects.length > effectiveLimit) {
-    pendingObjectsToStream = targetObjects.slice(effectiveLimit);
-    targetObjects = targetObjects.slice(0, effectiveLimit);
-    console.log(`[LabelManager] 🛡️ Áp dụng WebGL Safe Guard: Hiển thị trước ${targetObjects.length} / ${totalMatchingObjects} cấu kiện kết cấu quan trọng nhất.`);
-  } else {
-    pendingObjectsToStream = [];
-  }
-
-  // Xóa labels cũ trước khi vẽ lại
-  await clearLabelsSilent();
-
-  updateUIState(0, `Đang định vị tọa độ ${targetObjects.length} cấu kiện...`);
-  showProgressBar(true, 0);
-
-  // Nhóm objects theo modelId
-  const byModel = new Map();
-  for (const obj of targetObjects) {
-    if (!obj || obj.id === undefined) continue;
-    const modelId = obj.modelId;
-    if (!byModel.has(modelId)) byModel.set(modelId, []);
-    byModel.get(modelId).push(obj);
-  }
-
-  const allIcons = [];
-  const successfulLabeled = [];
-  const iconSymbol = FIELD_ICONS[currentLabelField] || "🏷️";
-  const canvasCache = new Map();
-
-  let globalIconIdCounter = 1;
-
-  for (const [modelId, modelObjects] of byModel) {
-    if (isLabelLoadingCancelled) break;
-
-    const objectIds = modelObjects.map((o) => o.id);
-    const bboxMap = new Map();
-    const posMap = new Map();
-    const collectedBoxes = [];
-
-    // Query bounding boxes theo batch lớn (200 ids) với concurrency 4 để tăng tốc gấp 10 lần
-    const CHUNK_QUERY_SIZE = 200;
-    const BBOX_CONCURRENCY = 4;
-    for (let i = 0; i < objectIds.length; i += CHUNK_QUERY_SIZE * BBOX_CONCURRENCY) {
-      if (isLabelLoadingCancelled) break;
-      const promises = [];
-      for (let c = 0; c < BBOX_CONCURRENCY; c++) {
-        const start = i + c * CHUNK_QUERY_SIZE;
-        if (start >= objectIds.length) break;
-        const batchIds = objectIds.slice(start, start + CHUNK_QUERY_SIZE);
-        promises.push(
-          viewerRef.getObjectBoundingBoxes(modelId, batchIds).catch((err) => {
-            console.warn(`[LabelManager] Batch getObjectBoundingBoxes [${start}..] lỗi:`, err);
-            return null;
-          })
-        );
-      }
-      const results = await Promise.all(promises);
-      for (const bboxes of results) {
-        if (bboxes && Array.isArray(bboxes)) {
-          for (const rawBox of bboxes) {
-            const parsed = extractBoundingBox(rawBox);
-            if (parsed && rawBox && rawBox.id !== undefined && rawBox.id !== null) {
-              collectedBoxes.push(parsed);
-              bboxMap.set(rawBox.id, parsed);
-              bboxMap.set(Number(rawBox.id), parsed);
-            }
-          }
-        }
-      }
-      const processed = Math.min(i + CHUNK_QUERY_SIZE * BBOX_CONCURRENCY, objectIds.length);
-      const pct = Math.round((processed / objectIds.length) * 100);
-      updateUIState(0, `Đang định vị 3D: ${processed.toLocaleString()} / ${objectIds.length.toLocaleString()} cấu kiện (${pct}%)...`);
-      await new Promise((r) => setTimeout(r, 0));
-    }
-
-    // Fallback getObjectPositions nếu cấu kiện chưa có bounding box (chỉ query số lượng hợp lý)
-    const missingIds = objectIds.filter(
-      (id) => !bboxMap.has(id) && !bboxMap.has(Number(id))
-    );
-    if (missingIds.length > 0 && missingIds.length < 2000 && typeof viewerRef.getObjectPositions === "function" && !isLabelLoadingCancelled) {
-      for (let m = 0; m < missingIds.length; m += 200) {
-        if (isLabelLoadingCancelled) break;
-        const subMissing = missingIds.slice(m, m + 200);
-        try {
-          const positions = await viewerRef.getObjectPositions(modelId, subMissing);
-          if (positions && Array.isArray(positions)) {
-            for (const p of positions) {
-              if (p && p.position && p.id !== undefined) {
-                posMap.set(p.id, p.position);
-                posMap.set(Number(p.id), p.position);
-              }
-            }
-          }
-        } catch (posErr) {}
-      }
-    }
-
-    // Tự động tính toán hệ số quy đổi đơn vị (mm -> mét)
-    const unitScale = determineUnitScaleFactor(collectedBoxes);
-
-    // Kích thước chuẩn hiển thị icon sprite trên 3D (PointIcon.size) — To rõ, sắc nét, dễ đọc
-    const iconSize = Math.max(90, Math.round(210 * Number(labelConfig.scale || 1.15)));
-
-    // Chuẩn bị PointIcon cho từng object
-    for (let i = 0; i < modelObjects.length; i++) {
-      if (isLabelLoadingCancelled) break;
-      const obj = modelObjects[i];
-      const bbox = bboxMap.get(obj.id) || bboxMap.get(Number(obj.id));
-      const posFallback = posMap.get(obj.id) || posMap.get(Number(obj.id));
-
-      if (!bbox && !posFallback) continue; // Không tìm thấy tọa độ
-
-      const category = classifyObjectCategory(obj);
-
-      // Tọa độ tính toán (mét) — Kiểm tra chặt chẽ isFinite & sanity check để không bao giờ lọt NaN vào Three.js!
-      let rawX = null;
-      let rawY = null;
-      let rawZ = null;
-      let isFromBox = false;
-
-      if (bbox && bbox.min && bbox.max) {
-        rawX = (Number(bbox.min.x) + Number(bbox.max.x)) / 2;
-        rawY = (Number(bbox.min.y) + Number(bbox.max.y)) / 2;
-        if (labelConfig.anchorPos === "centroid") {
-          rawZ = (Number(bbox.min.z) + Number(bbox.max.z)) / 2;
-        } else {
-          rawZ = Number(bbox.max.z);
-        }
-        isFromBox = true;
-      } else if (posFallback) {
-        const p = posFallback.position || posFallback;
-        if (Array.isArray(p) && p.length >= 3) {
-          rawX = Number(p[0]);
-          rawY = Number(p[1]);
-          rawZ = Number(p[2]);
-        } else if (p && p.x !== undefined) {
-          rawX = Number(p.x);
-          rawY = Number(p.y);
-          rawZ = Number(p.z);
-        }
-      }
-
-      if (rawX === null || rawY === null || rawZ === null) continue;
-      if (!isFinite(rawX) || !isFinite(rawY) || !isFinite(rawZ)) continue;
-
-      const scaleFactor = isFromBox ? unitScale : (Math.abs(rawX) > 500 || Math.abs(rawY) > 500 ? 0.001 : 1.0);
-      const centerX = rawX * scaleFactor;
-      const centerY = rawY * scaleFactor;
-      const targetZ = (rawZ * scaleFactor) + (labelConfig.anchorPos === "centroid" ? 0 : Number(labelConfig.zOffset || 0.0));
-
-      if (!isFinite(centerX) || !isFinite(centerY) || !isFinite(targetZ)) continue;
-      if (Math.abs(centerX) > 100000 || Math.abs(centerY) > 100000 || Math.abs(targetZ) > 100000) continue;
-
-      // Lấy chuỗi hiển thị
-      const { text: labelText, subText, isFallback } = getFormattedLabelText(obj, currentLabelField);
-      if (!labelText) continue;
-
-      // Sinh URL icon (Dùng cache để tiết kiệm RAM & Texture WebGL)
-      const effectiveColor = (labelConfig.colorByCategory && CATEGORY_COLORS[category])
-        ? CATEGORY_COLORS[category]
-        : labelConfig.bgColor;
-
-      const cacheKey = `${labelText}__${subText || ""}__${labelConfig.badgeMode}__${effectiveColor}__${labelConfig.scale}__${category}`;
-      let badgeData = canvasCache.get(cacheKey);
-
-      if (!badgeData) {
-        if (labelConfig.badgeMode === "pinMarker") {
-          badgeData = createPinMarkerCanvas(effectiveColor, iconSymbol);
-        } else {
-          badgeData = createLabelBadgeCanvas(labelText, iconSymbol, subText, category);
-        }
-        canvasCache.set(cacheKey, badgeData);
-      }
-
-      // PointIcon ID BẮT BUỘC là NUMBER trong Trimble Connect API
-      const numericId = globalIconIdCounter++;
-
-      const pointIcon = {
-        id: numericId,
-        iconPath: badgeData.dataUrl,
-        size: iconSize,
-        position: { x: centerX, y: centerY, z: targetZ },
-        icon: badgeData.dataUrl,
-        image: badgeData.dataUrl,
-        label: labelText,
-        text: buildTooltipText(obj),
-      };
-
-      allIcons.push(pointIcon);
-
-      successfulLabeled.push({
-        obj,
-        text: labelText,
-        subText,
-        position: pointIcon.position,
-        iconId: numericId,
-        isFallback,
-        category,
-      });
-    }
-  }
-
-  // ══════════════════════════════════════════════════════════
-  // TẢI TUẦN TỰ AN TOÀN (PROGRESSIVE STREAMING LOADER)
-  // Đưa icons vào viewer theo từng mẩu (40 icons/khung hình)
-  // và nhường quyền điều khiển cho trình duyệt (yield 16ms)
-  // -> Ngăn chặn 100% tình trạng văng tab (out-of-memory) và lag đơ!
-  // ══════════════════════════════════════════════════════════
-  if (allIcons.length > 0 && !isLabelLoadingCancelled) {
-    const ADD_CHUNK_SIZE = 40;
-    let addedCount = 0;
-
-    for (let c = 0; c < allIcons.length; c += ADD_CHUNK_SIZE) {
-      if (isLabelLoadingCancelled) {
-        console.log(`[LabelManager] Người dùng đã dừng tải tại ${addedCount} nhãn.`);
-        break;
-      }
-
-      const chunk = allIcons.slice(c, c + ADD_CHUNK_SIZE);
-      try {
-        await viewerRef.addIcon(chunk);
-        addedCount += chunk.length;
-      } catch (chunkErr) {
-        for (const icon of chunk) {
-          if (isLabelLoadingCancelled) break;
-          try {
-            await viewerRef.addIcon(icon);
-            addedCount++;
-          } catch (singleErr) {}
-        }
-      }
-
-      // Cập nhật thanh tiến trình
-      const pct = Math.round((addedCount / allIcons.length) * 100);
-      showProgressBar(true, pct);
-      updateUIState(addedCount, `Đang tải: ${addedCount.toLocaleString()} / ${allIcons.length.toLocaleString()} nhãn (${pct}%)...`, totalMatchingObjects);
-
-      // Nhường quyền cho browser event loop để UI mượt mà 60fps và Three.js render frame
-      await new Promise((r) => setTimeout(r, 16));
-    }
-
-    labelsVisible = addedCount > 0;
-    labeledObjects = successfulLabeled.slice(0, addedCount);
-    activeIconCount = addedCount;
-
-    console.log(`[LabelManager] ✓ Hoàn tất gắn ${addedCount} thẻ label 3D (Field: ${currentLabelField})`);
-    updateUIState(labeledObjects.length, null, totalMatchingObjects);
-    renderPreviewList();
-  } else {
-    labelsVisible = false;
-    labeledObjects = [];
-    activeIconCount = 0;
-    const fieldOpt = LABEL_FIELD_OPTIONS.find((o) => o.value === currentLabelField);
-    const fieldName = fieldOpt ? fieldOpt.label : currentLabelField;
-    updateUIState(
-      0,
-      `Không có dữ liệu "${fieldName}". Bật tùy chọn "Dùng Tên nếu trống" hoặc chọn trường khác!`
-    );
-  }
-
-  showProgressBar(false);
-  showStopButton(false);
-  isLabelLoadingActive = false;
+async function selectLabelObject(obj, zoom) {
+  const key = objectKey(obj);
+  focusedObject = obj;
+  const index = targetIndex.get(key);
+  if (index !== undefined) previewPage = Math.floor(index / PREVIEW_PAGE_SIZE);
   renderPreviewList();
+  renderObjectDetails();
+  if (labelsEnabled) scheduleLabelRender(0);
+  const selector = { modelObjectIds: [{ modelId: obj.modelId, objectRuntimeIds: [obj.id] }] };
+  try {
+    await viewerRef.setSelection(selector, "set");
+    if (zoom && labelConfig.zoomOnClick) await viewerRef.setCamera(selector);
+  } catch (error) {
+    updateUIState(activeLabels.size, "Viewer chưa chọn được đối tượng. Hãy thử lại.", targetObjects.length);
+    console.warn("[LabelManager] Selection failed", error);
+  }
 }
 
-/**
- * Hiển thị / Ẩn thanh tiến trình tải nhãn
- */
+function scheduleLabelRender(delay = 100) {
+  if (renderTimer !== null) return;
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    if (rendering) {
+      renderAgain = true;
+      return;
+    }
+    rendering = true;
+    reconcileLabels().catch((error) => {
+      console.warn("[LabelManager] Could not update icons", error);
+      updateUIState(activeLabels.size, "Viewer chưa cập nhật được nhãn. Bấm Cập nhật để thử lại.", targetObjects.length);
+    }).finally(() => {
+      rendering = false;
+      if (renderAgain) {
+        renderAgain = false;
+        scheduleLabelRender(0);
+      }
+    });
+  }, delay);
+}
+
+async function readTargetObjects() {
+  if (labelScope === "selected") return getSelectedObjects();
+  if (labelScope === "filtered") return getFilteredObjects();
+  if (labelScope === "visible") {
+    const visible = new Set();
+    for (const model of await viewerRef.getObjects(undefined, { visible: true }) || []) {
+      for (const obj of model.objects || []) {
+        visible.add(model.modelId + ":" + (typeof obj === "number" ? obj : obj.id));
+      }
+    }
+    return getAllObjects().filter((obj) => visible.has(objectKey(obj)));
+  }
+  return getAllObjects();
+}
+
+function sortedTargets(objects) {
+  return objects.map((obj) => ({ obj, key: objectKey(obj), category: classifyObjectCategory(obj) }))
+    .filter(({ category }) => labelCategory === "all" || labelCategory === category ||
+      (labelCategory === "structural" && ["beam", "column", "member"].includes(category)))
+    .sort((a, b) => (CATEGORY_PRIORITY[a.category] - CATEGORY_PRIORITY[b.category]) ||
+      a.key.localeCompare(b.key));
+}
+
+async function cacheGeometry(entries, epoch) {
+  const byModel = new Map();
+  for (const entry of entries) {
+    if (geometryCache.has(entry.key)) continue;
+    if (!byModel.has(entry.obj.modelId)) byModel.set(entry.obj.modelId, []);
+    byModel.get(entry.obj.modelId).push(entry);
+  }
+  for (const [modelId, modelEntries] of byModel) {
+    const ids = modelEntries.map(({ obj }) => obj.id);
+    let boxes = new Map();
+    let failed = false;
+    try {
+      const list = await viewerRef.getObjectBoundingBoxes(modelId, ids);
+      boxes = new Map((list || []).map((raw) => [Number(raw.id), extractBoundingBox(raw)]));
+    } catch (error) {
+      console.warn("[LabelManager] Could not determine bounding boxes", modelId, error);
+      failed = true;
+    }
+    if (epoch !== labelEpoch || !labelsEnabled) return;
+    const needPositions = modelEntries.filter(({ obj }) => !boxes.get(obj.id) && !finitePoint(obj.position));
+    let positions = new Map();
+    if (needPositions.length && typeof viewerRef.getObjectPositions === "function") {
+      try {
+        const results = await viewerRef.getObjectPositions(modelId, needPositions.map(({ obj }) => obj.id));
+        positions = new Map((results || []).map((record) => [Number(record.id), finitePoint(record.position)]));
+      } catch (error) {
+        console.warn("[LabelManager] Could not determine fallback positions", modelId, error);
+        failed = true;
+      }
+    }
+    if (epoch !== labelEpoch || !labelsEnabled) return;
+    for (const { obj, key } of modelEntries) {
+      const box = boxes.get(obj.id);
+      const point = finitePoint(obj.position) || positions.get(obj.id);
+      if (box || point) geometryCache.set(key, { box, point });
+      else if (!failed) geometryCache.set(key, null);
+    }
+  }
+}
+
+function getAnchor(entry) {
+  const geometry = geometryCache.get(entry.key);
+  if (!geometry) return null;
+  if (!geometry.box) return geometry.point;
+  const { min, max } = geometry.box;
+  const scale = labelConfig.unitScale === "mm" ? 0.001 : 1;
+  const centered = labelConfig.anchorPos === "centroid";
+  const top = centered ? (min.z + max.z) / 2 : max.z;
+  return {
+    x: ((min.x + max.x) / 2) * scale,
+    y: ((min.y + max.y) / 2) * scale,
+    z: top * scale + (centered ? 0 : Number(labelConfig.zOffset)),
+  };
+}
+
+function priorityEntries() {
+  const selected = getSelectedIds();
+  const priority = new Map();
+  const focusKey = focusedObject && objectKey(focusedObject);
+  if (focusKey && targetIndex.has(focusKey)) priority.set(focusKey, targetObjects[targetIndex.get(focusKey)]);
+  for (const key of selected) {
+    if (targetIndex.has(key)) priority.set(key, targetObjects[targetIndex.get(key)]);
+  }
+  for (const entry of targetObjects.slice(previewPage * PREVIEW_PAGE_SIZE, (previewPage + 1) * PREVIEW_PAGE_SIZE)) {
+    priority.set(entry.key, entry);
+  }
+  return priority;
+}
+
+async function syncIcons(entries, size, epoch) {
+  const requested = new Set(entries.map(({ key }) => key));
+  const removed = [...activeLabels].filter(([key, entry]) => !requested.has(key) || entry.style !== styleRevision);
+  if (removed.length) {
+    await viewerRef.removeIcon(removed.map(([, entry]) => entry.icon));
+    for (const [key, entry] of removed) {
+      activeLabels.delete(key);
+      activeByIconId.delete(entry.icon.id);
+    }
+  }
+  if (epoch !== labelEpoch || !labelsEnabled) return;
+
+  const added = [];
+  for (const entry of entries) {
+    if (activeLabels.has(entry.key)) continue;
+    const badgeData = getFormattedLabelText(entry.obj, currentLabelField);
+    if (!badgeData.text) continue;
+    const { text, subText } = badgeData;
+    const symbol = FIELD_ICONS[currentLabelField] || "🏷️";
+    const style = styleRevision;
+    const imageKey = JSON.stringify([style, entry.category, text, subText]);
+    if (!badgeCache.has(imageKey)) {
+      if (badgeCache.size >= 96) badgeCache.delete(badgeCache.keys().next().value);
+      const color = labelConfig.colorByCategory ? CATEGORY_COLORS[entry.category] : labelConfig.bgColor;
+      const badge = labelConfig.badgeMode === "pinMarker"
+        ? createPinMarkerCanvas(color, symbol)
+        : createLabelBadgeCanvas(text, symbol, subText, entry.category);
+      badgeCache.set(imageKey, badge.dataUrl);
+    }
+    const icon = { id: nextIconId++, iconPath: badgeCache.get(imageKey), size, position: entry.position };
+    added.push({ ...entry, icon, style });
+  }
+  for (let start = 0; start < added.length; start += 8) {
+    if (epoch !== labelEpoch || !labelsEnabled) break;
+    const batch = added.slice(start, start + 8);
+    const icons = batch.map(({ icon }) => icon);
+    try {
+      await viewerRef.addIcon(icons);
+    } catch (error) {
+      try {
+        await viewerRef.removeIcon(icons);
+      } catch {
+        // Keep ownership of IDs so a subsequent clear can retry removing them.
+        for (const entry of batch) activeLabels.set(entry.key, entry);
+      }
+      throw error;
+    }
+    for (const entry of batch) {
+      activeLabels.set(entry.key, entry);
+      activeByIconId.set(entry.icon.id, entry);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+async function reconcileLabels() {
+  const epoch = labelEpoch;
+  if (!labelsEnabled) {
+    await syncIcons([], 0, epoch);
+    updateUIState(0);
+    return;
+  }
+  if (targetsDirty) {
+    const objects = await readTargetObjects();
+    if (epoch !== labelEpoch || !labelsEnabled) return;
+    targetObjects = sortedTargets(objects);
+    targetIndex = new Map(targetObjects.map((entry, index) => [entry.key, index]));
+    if (previewPage * PREVIEW_PAGE_SIZE >= targetObjects.length) previewPage = 0;
+    warmIndex = 0;
+    targetsDirty = false;
+    renderPreviewList();
+  }
+  if (!camera) {
+    try { camera = await viewerRef.getCamera(); } catch {}
+    if (epoch !== labelEpoch || !labelsEnabled) return;
+  }
+
+  const priority = priorityEntries();
+  const missing = [...priority.values()].filter(({ key }) => !geometryCache.has(key)).slice(0, 100);
+  if (!paused && !missing.length) {
+    while (warmIndex < targetObjects.length && missing.length < 150) {
+      const entry = targetObjects[warmIndex++];
+      if (!geometryCache.has(entry.key)) missing.push(entry);
+    }
+  }
+  if (!paused && missing.length) await cacheGeometry(missing, epoch);
+  if (epoch !== labelEpoch || !labelsEnabled) return;
+
+  const width = Math.min(640, Math.max(320, window.screen.availWidth - window.innerWidth - 100));
+  const height = Math.min(430, Math.max(260, window.screen.availHeight - 180));
+  const project = makeProjector(camera, width, height);
+  function* positionEntries() {
+    function* ordered() {
+      yield* priority.values();
+      for (const entry of targetObjects) {
+        if (!priority.has(entry.key)) yield entry;
+      }
+    }
+    for (const entry of ordered()) {
+      const position = getAnchor(entry);
+      if (position && (labelConfig.fallbackToName || getFormattedLabelText(entry.obj, currentLabelField).text)) {
+        yield { ...entry, position };
+      }
+    }
+  }
+
+  const size = Math.round(146 * labelConfig.scale);
+  const entries = placeLabels(positionEntries(), project, { width, height, size, limit: labelLimit });
+  await syncIcons(entries, size, epoch);
+  if (epoch !== labelEpoch || !labelsEnabled) return;
+
+  const available = targetObjects.reduce((count, { key }) => count + Number(Boolean(geometryCache.get(key))), 0);
+  const warming = !paused && warmIndex < targetObjects.length && Boolean(project);
+  const reason = targetObjects.length === 0 ? "Không có đối tượng trong phạm vi này."
+    : !project && entries.length ? "Viewer chưa cung cấp góc camera đầy đủ. Đang hiện một nhãn ưu tiên."
+    : paused ? "Đã dừng tải thêm vị trí."
+    : warming ? "Đang đọc vị trí 3D…" : null;
+  updateUIState(activeLabels.size, reason, targetObjects.length, available);
+  showStopButton(warming);
+  showProgressBar(warming, targetObjects.length ? (warmIndex / targetObjects.length) * 100 : 0);
+  if (warming) scheduleLabelRender(160);
+}
+
 function showProgressBar(show, percent = 0) {
   const container = document.getElementById("label-progress-container");
   const fill = document.getElementById("label-progress-fill");
@@ -1251,118 +1109,57 @@ function showStopButton(show) {
 /**
  * Dừng quá trình tải nhãn
  */
+
 export function stopLabelLoading() {
-  if (isLabelLoadingActive) {
-    isLabelLoadingCancelled = true;
-    console.log("[LabelManager] Yêu cầu dừng tải nhãn được kích hoạt.");
-    showStopButton(false);
-  }
-}
-
-/**
- * Xóa toàn bộ thẻ label 3D
- */
-export async function clearLabels() {
-  isLabelLoadingCancelled = true;
-  await clearLabelsSilent();
-  if (viewerRef) {
-    try {
-      await viewerRef.setObjectState(undefined, { visible: true });
-    } catch (e) {}
-  }
-  updateUIState(0);
-  renderPreviewList();
-  showProgressBar(false);
+  paused = true;
   showStopButton(false);
-  console.log("[LabelManager] Đã xóa toàn bộ labels");
+  scheduleLabelRender(0);
 }
 
-/**
- * Khôi phục mô hình 3D về trạng thái ban đầu nếu bị ẩn, mất góc nhìn, hoặc mất model
- */
+export async function clearLabels() {
+  labelsEnabled = false;
+  labelEpoch++;
+  clearTimeout(autoApplyTimeout);
+  targetObjects = [];
+  targetIndex.clear();
+  focusedObject = null;
+  renderObjectDetails();
+  renderPreviewList();
+  showStopButton(false);
+  showProgressBar(false);
+  scheduleLabelRender(0);
+}
+
 export async function resetModelView() {
-  isLabelLoadingCancelled = true;
-  if (!viewerRef) {
-    console.warn("[LabelManager] Viewer reference not ready");
-    return;
-  }
-  try {
-    updateUIState(0, "Đang khôi phục mô hình 3D...");
-    await viewerRef.removeIcon();
-    await viewerRef.setObjectState(undefined, { visible: "reset", color: "reset" });
-    if (typeof viewerRef.reset === "function") {
-      await viewerRef.reset();
-    }
-    labelsVisible = false;
-    labeledObjects = [];
-    activeIconCount = 0;
-    pendingObjectsToStream = [];
-    showProgressBar(false);
-    showStopButton(false);
-    updateUIState(0, "✓ Đã khôi phục mô hình 3D thành công!");
-    renderPreviewList();
-    console.log("[LabelManager] ✓ Đã khôi phục hiển thị mô hình 3D");
-  } catch (e) {
-    console.warn("[LabelManager] Lỗi resetModelView:", e);
-    updateUIState(0, "Lỗi khi khôi phục mô hình 3D: " + (e.message || e));
-  }
-}
-
-/**
- * Xóa labels nội bộ không cập nhật lại UI
- */
-async function clearLabelsSilent() {
+  await clearLabels();
   if (!viewerRef) return;
-
   try {
-    await viewerRef.removeIcon();
-  } catch (e) {
-    console.warn("[LabelManager] Lỗi removeIcon:", e);
+    await viewerRef.setObjectState(undefined, { visible: "reset", color: "reset" });
+    await viewerRef.setCamera("reset");
+  } catch (error) {
+    console.warn("[LabelManager] Could not reset view", error);
   }
-
-  labelsVisible = false;
-  labeledObjects = [];
-  activeIconCount = 0;
 }
 
-/**
- * Bật / tắt hiển thị labels
- */
 export async function toggleLabels() {
-  if (labelsVisible) {
-    await clearLabels();
-  } else {
-    await applyLabels();
-  }
+  if (labelsEnabled) await clearLabels();
+  else await applyLabels();
 }
 
-/**
- * Áp dụng cấu hình và hiển thị labels
- */
 export async function applyLabels() {
-  let objects = [];
-
-  if (labelScope === "selected") {
-    objects = getSelectedObjects();
-    if (!objects || objects.length === 0) {
-      console.log("[LabelManager] Chưa chọn cấu kiện nào, chuyển sang toàn bộ");
-      objects = getAllObjects();
-    }
-  } else if (labelScope === "visible") {
-    objects = getFilteredObjects();
-    if (!objects || objects.length === 0) {
-      objects = getAllObjects();
-    }
-  } else {
-    objects = getAllObjects();
+  if (!viewerRef) return;
+  labelsEnabled = true;
+  paused = false;
+  targetsDirty = true;
+  labelEpoch++;
+  const style = JSON.stringify([currentLabelField, labelConfig]);
+  if (style !== styleRevision) {
+    styleRevision = style;
+    badgeCache.clear();
   }
-
-  await showLabelsForObjects(objects, currentLabelField);
+  scheduleLabelRender(0);
 }
 
-/**
- * Định dạng giá trị hiển thị trên thẻ label kèm cơ chế fallback thông minh
- */
 function getFormattedLabelText(obj, field) {
   if (!obj) return { text: null, subText: null, isFallback: false };
 
@@ -1371,8 +1168,8 @@ function getFormattedLabelText(obj, field) {
 
   switch (field) {
     case "smartName": {
-      val = obj.smartName || obj.ifcBeamType || obj.ifcMemberType || obj.ifcColumnType || obj.ifcPlateType || obj.ifcFastenerType || obj.ifcType || obj.profile || obj.fullName || obj.name;
-      sub = obj.material || obj.assemblyPos || obj.ifcClass || "";
+      val = obj.name || obj.smartName || obj.ifcBeamType || obj.ifcMemberType || obj.ifcColumnType || obj.ifcPlateType || obj.ifcFastenerType || obj.ifcType || obj.profile || obj.fullName || obj.name;
+      sub = [...new Set([obj.assemblyPos, obj.revitFamily, obj.profile, obj.material, obj.ifcClass])].filter((value) => value && value !== val).slice(0, 2).join(" · ");
       break;
     }
     case "ifcBeamType": {
@@ -1457,7 +1254,7 @@ function getFormattedLabelText(obj, field) {
       break;
     }
     case "assemblyName": {
-      const v = obj.assemblyName || obj.assembly;
+      const v = obj.assemblyName;
       if (v && v !== "(Không xác định)") val = String(v);
       sub = obj.assemblyPos || obj.name || "";
       break;
@@ -1475,21 +1272,7 @@ function getFormattedLabelText(obj, field) {
       break;
     }
     default: {
-      let v = obj[field];
-      if (v === undefined || v === null || v === "" || v === "(Không xác định)") {
-        if (obj.rawProperties) {
-          v = obj.rawProperties[field];
-          if (v === undefined) {
-            const fieldLower = field.toLowerCase();
-            for (const [k, valProp] of Object.entries(obj.rawProperties)) {
-              if (k.toLowerCase() === fieldLower || k.toLowerCase().endsWith(`.${fieldLower}`)) {
-                v = valProp;
-                break;
-              }
-            }
-          }
-        }
-      }
+      const v = readField(obj, field).join(" · ");
       if (v !== undefined && v !== null && v !== "" && v !== "(Không xác định)") {
         val = String(v);
       }
@@ -1534,28 +1317,6 @@ function getFormattedLabelText(obj, field) {
 
 /**
  * Tạo tooltip chi tiết khi hover chuột lên thẻ label
- */
-function buildTooltipText(obj) {
-  const parts = [];
-  if (obj.name) parts.push(`Tên: ${obj.name}`);
-  if (obj.ifcType) parts.push(`Type: ${obj.ifcType}`);
-  if (obj.profile) parts.push(`Profile: ${obj.profile}`);
-  if (obj.material) parts.push(`Vật liệu: ${obj.material}`);
-  if (obj.assemblyName) parts.push(`Assembly: ${obj.assemblyName}`);
-  if (obj.assemblyPos) parts.push(`Pos: ${obj.assemblyPos}`);
-  if (obj.ifcClass) parts.push(`IFC: ${obj.ifcClass}`);
-  if (obj.modelName) parts.push(`File: ${obj.modelName}`);
-
-  const w = obj.weight || obj.netWeight || 0;
-  if (w > 0) {
-    parts.push(`KL: ${w >= 1000 ? (w / 1000).toFixed(2) + " t" : w.toFixed(1) + " kg"}`);
-  }
-
-  return parts.join(" | ");
-}
-
-/**
- * Cập nhật ô xem trước Live Preview của nhãn
  */
 function updateLivePreview() {
   const sampleBadge = document.getElementById("label-preview-badge-sample");
@@ -1910,7 +1671,7 @@ function bindCustomizationControls() {
 // Hỗ trợ tự động cập nhật nhãn trên 3D sau khi kéo slider/đổi màu (debounce 400ms)
 let autoApplyTimeout = null;
 function debounceAutoApply() {
-  if (!labelsVisible) return;
+  if (!labelsEnabled) return;
   clearTimeout(autoApplyTimeout);
   autoApplyTimeout = setTimeout(() => {
     applyLabels();
@@ -1963,7 +1724,7 @@ function bindUIControls() {
     fieldSelect.addEventListener("change", (e) => {
       currentLabelField = e.target.value;
       updateLivePreview();
-      if (labelsVisible) {
+      if (labelsEnabled) {
         applyLabels();
       }
     });
@@ -1974,7 +1735,7 @@ function bindUIControls() {
   if (scopeSelect) {
     scopeSelect.addEventListener("change", (e) => {
       labelScope = e.target.value;
-      if (labelsVisible) {
+      if (labelsEnabled) {
         applyLabels();
       }
     });
@@ -1985,7 +1746,7 @@ function bindUIControls() {
   if (categorySelect) {
     categorySelect.addEventListener("change", (e) => {
       labelCategory = e.target.value;
-      if (labelsVisible) {
+      if (labelsEnabled) {
         applyLabels();
       }
     });
@@ -1995,8 +1756,8 @@ function bindUIControls() {
   const limitSelect = document.getElementById("label-limit-select");
   if (limitSelect) {
     limitSelect.addEventListener("change", (e) => {
-      labelLimit = parseInt(e.target.value, 10) || 0;
-      if (labelsVisible) {
+      labelLimit = Number(e.target.value) || 32;
+      if (labelsEnabled) {
         applyLabels();
       }
     });
@@ -2006,342 +1767,85 @@ function bindUIControls() {
 /**
  * Cập nhật thanh trạng thái giao diện
  */
-function updateUIState(count = 0, customMessage = null, totalAvailable = 0) {
-  const statusIcon = document.getElementById("label-status-icon");
-  const statusText = document.getElementById("label-status-text");
-  const statsRow = document.getElementById("label-stats-row");
-  const countDisplay = document.getElementById("label-count-display");
-  const fieldDisplay = document.getElementById("label-field-display");
-  const toggleBtn = document.getElementById("btn-toggle-labels");
-  const guideEl = document.getElementById("label-guide");
-  const previewContainer = document.getElementById("label-preview-container");
 
-  const fieldOption = LABEL_FIELD_OPTIONS.find((o) => o.value === currentLabelField);
-  const fieldTitle = fieldOption ? fieldOption.label : currentLabelField;
-
-  if (labelsVisible && count > 0) {
-    if (statusIcon) statusIcon.textContent = "🟢";
-    if (statusText) {
-      if (labelLimit > 0 && totalAvailable > labelLimit) {
-        statusText.textContent = `Đang hiển thị ${count} / ${totalAvailable} (${fieldTitle}). Chọn "Toàn bộ" ở mục Tối đa để hiện 100%!`;
-      } else {
-        statusText.textContent = `Đang hiển thị trên 3D: ${fieldTitle} (${count} cấu kiện)`;
-      }
-    }
-    if (statsRow) statsRow.style.display = "flex";
-    if (countDisplay) countDisplay.textContent = `${count} labels`;
-    if (fieldDisplay) fieldDisplay.textContent = fieldTitle;
-
-    if (toggleBtn) {
-      toggleBtn.classList.add("active");
-      toggleBtn.innerHTML = "<span>👁️</span> Ẩn Labels";
-    }
-
-    if (guideEl) guideEl.style.display = "none";
-    if (previewContainer) previewContainer.style.display = "flex";
-  } else {
-    if (statusIcon) statusIcon.textContent = "⭕";
-    if (statusText) statusText.textContent = customMessage || "Chưa hiển thị labels";
-    if (statsRow) statsRow.style.display = "none";
-
-    if (toggleBtn) {
-      toggleBtn.classList.remove("active");
-      toggleBtn.innerHTML = "<span>👁️</span> Hiện Labels";
-    }
-
-    if (guideEl) guideEl.style.display = "block";
-    if (previewContainer) previewContainer.style.display = "none";
-  }
+function updateUIState(count = 0, message = null, total = 0, positioned = 0) {
+  document.getElementById("label-status-text").textContent = message ||
+    (labelsEnabled ? count + " nhãn trên 3D" : "Nhãn 3D đang tắt");
+  document.getElementById("label-status-icon").textContent = labelsEnabled ? "●" : "○";
+  document.getElementById("label-stats-row").style.display = labelsEnabled ? "" : "none";
+  document.getElementById("label-count-display").textContent =
+    count + " nhãn · " + positioned.toLocaleString("vi-VN") + " có vị trí / " + total.toLocaleString("vi-VN") + " đối tượng";
+  document.getElementById("label-field-display").textContent =
+    document.getElementById("label-field-select").selectedOptions[0]?.textContent || "";
+  document.getElementById("label-guide").style.display = labelsEnabled ? "none" : "";
+  document.getElementById("label-preview-container").style.display = labelsEnabled ? "" : "none";
 }
 
-/**
- * Hiển thị danh sách checklist các thẻ label đang hiển thị kèm click để select & zoom camera trong 3D
- */
 function renderPreviewList() {
-  const container = document.getElementById("label-preview-list");
-  const countBadge = document.getElementById("label-preview-count");
-  if (!container) return;
-
-  if (countBadge) {
-    countBadge.textContent = `${labeledObjects.length}`;
+  const list = document.getElementById("label-preview-list");
+  document.getElementById("label-preview-count").textContent = targetObjects.length.toLocaleString("vi-VN");
+  const start = previewPage * PREVIEW_PAGE_SIZE;
+  const rows = targetObjects.slice(start, start + PREVIEW_PAGE_SIZE);
+  list.replaceChildren();
+  for (const { obj, key } of rows) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "label-preview-item";
+    row.classList.toggle("active-selected", Boolean(focusedObject && objectKey(focusedObject) === key));
+    const title = document.createElement("strong");
+    title.textContent = obj.name || obj.smartName;
+    const subtitle = document.createElement("span");
+    const { text } = getFormattedLabelText(obj, currentLabelField);
+    subtitle.textContent = [obj.modelName, obj.ifcClass, text !== title.textContent && text, "#" + obj.id].filter(Boolean).join(" · ");
+    row.append(title, subtitle);
+    row.addEventListener("click", () => selectLabelObject(obj, true));
+    list.append(row);
   }
-
-  if (labeledObjects.length === 0) {
-    container.innerHTML = '<div class="label-preview-empty">Không có thẻ nào đang hiển thị</div>';
-    return;
-  }
-
-  let html = "";
-
-  if (pendingObjectsToStream.length > 0) {
-    html += `
-      <div class="webgl-safe-banner" style="background: rgba(37, 99, 235, 0.16); border: 1px solid #3B82F6; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap: 8px;">
-          <div>
-            <div style="font-weight: 600; color: #60A5FA; font-size: 12px;">🛡️ Tự động bảo vệ WebGL (Mô hình lớn)</div>
-            <div style="color: #CBD5E1; font-size: 11px; margin-top: 2px;">
-              Đang hiển thị <strong>${labeledObjects.length.toLocaleString()}</strong> cấu kiện kết cấu chính. Còn lại <strong>${pendingObjectsToStream.length.toLocaleString()}</strong> cấu kiện phụ.
-            </div>
-          </div>
-          <button id="btn-load-more-labels" style="background:#2563EB; color:#fff; border:none; padding:6px 12px; border-radius:6px; font-weight:600; font-size:11px; cursor:pointer; white-space:nowrap;">
-            ➕ Tải thêm +300
-          </button>
-        </div>
-      </div>
-    `;
-  }
-
-  labeledObjects.slice(0, 200).forEach((item, idx) => {
-    const obj = item.obj;
-    const name = obj.fullName || obj.name || (obj.ifcType ? `${obj.ifcType}` : `Object #${obj.id}`);
-    const val = item.text;
-    const sub = item.subText;
-    const modelId = obj.modelId;
-    const id = obj.id;
-    const category = item.category || classifyObjectCategory(obj);
-    const catColor = (labelConfig.colorByCategory && CATEGORY_COLORS[category])
-      ? CATEGORY_COLORS[category]
-      : labelConfig.bgColor;
-    const catLabel = CATEGORY_LABELS_VI[category] || "CẤU KIỆN";
-
-    const fallbackBadge = item.isFallback
-      ? '<span class="label-fallback-indicator" title="Giá trị tự động thay thế bằng Tên/Type cấu kiện do trường được chọn bị trống">Tên</span>'
-      : "";
-
-    html += `
-      <div class="label-preview-item" data-model-id="${modelId}" data-object-id="${id}" title="Nhấp để định vị &amp; chọn cấu kiện này trong 3D View">
-        <span class="label-preview-num">${idx + 1}</span>
-        <div class="label-preview-info">
-          <div class="label-preview-title">
-            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${catColor}; margin-right:4px;"></span>
-            ${escapeHtml(name)}
-          </div>
-          <div class="label-preview-sub">ID: ${id} | [${catLabel}] ${escapeHtml(obj.ifcClass || "IFC")}${sub ? " | " + escapeHtml(sub) : ""}</div>
-        </div>
-        <div class="label-preview-right">
-          ${fallbackBadge}
-          <span class="label-preview-tag" style="background:${hexToRgba(catColor, 0.22)}; color:${catColor}; border-color:${catColor}; font-weight:700;">${escapeHtml(val)}</span>
-        </div>
-      </div>
-    `;
-  });
-
-  if (labeledObjects.length > 200) {
-    html += `<div class="label-preview-more">...và ${labeledObjects.length - 200} cấu kiện khác</div>`;
-  }
-
-  container.innerHTML = html;
-
-  // Gắn sự kiện click vào từng item để highlight / select VÀ zoom camera vào cấu kiện trong 3D
-  container.querySelectorAll(".label-preview-item").forEach((el) => {
-    el.addEventListener("click", async () => {
-      const modelId = el.getAttribute("data-model-id");
-      const objectId = parseInt(el.getAttribute("data-object-id"), 10);
-
-      if (viewerRef && modelId && !isNaN(objectId)) {
-        try {
-          highlightPreviewItem(objectId);
-
-          // Highlight cấu kiện trên 3D
-          await viewerRef.setSelection(
-            {
-              modelObjectIds: [
-                {
-                  modelId,
-                  objectRuntimeIds: [objectId],
-                },
-              ],
-            },
-            "set"
-          );
-
-          // Nếu bật tính năng zoom: Tự động đưa camera tới cấu kiện
-          if (labelConfig.zoomOnClick) {
-            try {
-              await viewerRef.setCamera({
-                modelObjectIds: [
-                  {
-                    modelId,
-                    objectRuntimeIds: [objectId],
-                  },
-                ],
-              });
-            } catch (camErr) {}
-          }
-        } catch (e) {
-          console.warn("[LabelManager] Set selection/camera failed:", e);
-        }
-      }
-    });
-  });
-
-  // Gắn sự kiện nút Tải thêm +300 nhãn
-  const loadMoreBtn = document.getElementById("btn-load-more-labels");
-  if (loadMoreBtn) {
-    loadMoreBtn.onclick = () => {
-      loadMoreLabels(300);
-    };
-  }
+  document.getElementById("label-prev-page").disabled = previewPage === 0;
+  document.getElementById("label-next-page").disabled = start + rows.length >= targetObjects.length;
+  document.getElementById("label-page-number").textContent =
+    rows.length ? (start + 1) + "–" + (start + rows.length) + " / " + targetObjects.length : "0";
 }
 
-/**
- * Tải thêm nhãn cho các cấu kiện còn lại (theo từng đợt 300 cấu kiện)
- * Dành cho mô hình siêu lớn để bảo đảm an toàn WebGL tuyệt đối, không lag giật
- */
-async function loadMoreLabels(batchCount = 300) {
-  if (!viewerRef || pendingObjectsToStream.length === 0 || isLabelLoadingActive) return;
+function changePreviewPage(change) {
+  previewPage += change;
+  renderPreviewList();
+  scheduleLabelRender(0);
+}
 
-  const nextBatch = pendingObjectsToStream.splice(0, batchCount);
-  console.log(`[LabelManager] Tải thêm ${nextBatch.length} cấu kiện (còn lại: ${pendingObjectsToStream.length})...`);
-
-  showProgressBar(true, 0);
-  showStopButton(true);
-  isLabelLoadingCancelled = false;
-  isLabelLoadingActive = true;
-
-  try {
-    const byModel = new Map();
-    for (const obj of nextBatch) {
-      if (!obj || obj.id === undefined) continue;
-      const modelId = obj.modelId;
-      if (!byModel.has(modelId)) byModel.set(modelId, []);
-      byModel.get(modelId).push(obj);
+function renderObjectDetails() {
+  const container = document.getElementById("label-object-details");
+  container.hidden = !focusedObject;
+  container.replaceChildren();
+  if (!focusedObject) return;
+  const obj = focusedObject;
+  const title = document.createElement("h3");
+  title.textContent = obj.name;
+  const identity = document.createElement("p");
+  identity.textContent = [obj.modelName, obj.ifcClass, "#" + obj.id].filter(Boolean).join(" · ");
+  container.append(title, identity);
+  const groups = FILTER_GROUPS.map(([name, fields]) => [name, fields.flatMap(([key, label]) =>
+    readField(obj, key).map((value) => [label, value]))]);
+  for (const set of obj.propertySets || []) {
+    const fields = (set.properties || []).filter((property) => property?.name)
+      .map((property) => [property.name, property.value ?? "—"]);
+    groups.push([set.name || "Thuộc tính chung", fields]);
+  }
+  for (const [name, fields] of groups) {
+    if (!fields.length) continue;
+    const group = document.createElement("details");
+    const heading = document.createElement("summary");
+    heading.textContent = name + " (" + fields.length + ")";
+    const values = document.createElement("dl");
+    for (const [label, value] of fields) {
+      const key = document.createElement("dt");
+      key.textContent = label;
+      const content = document.createElement("dd");
+      content.textContent = typeof value === "object" ? JSON.stringify(value) : String(value);
+      values.append(key, content);
     }
-
-    const additionalIcons = [];
-    const successfulAdditional = [];
-    const iconSymbol = FIELD_ICONS[currentLabelField] || "🏷️";
-    const canvasCache = new Map();
-
-    for (const [modelId, modelObjects] of byModel) {
-      if (isLabelLoadingCancelled) break;
-      const objectIds = modelObjects.map((o) => o.id);
-      const bboxMap = new Map();
-      const collectedBoxes = [];
-
-      const CHUNK_QUERY_SIZE = 200;
-      const BBOX_CONCURRENCY = 4;
-      for (let i = 0; i < objectIds.length; i += CHUNK_QUERY_SIZE * BBOX_CONCURRENCY) {
-        if (isLabelLoadingCancelled) break;
-        const promises = [];
-        for (let c = 0; c < BBOX_CONCURRENCY; c++) {
-          const start = i + c * CHUNK_QUERY_SIZE;
-          if (start >= objectIds.length) break;
-          const batchIds = objectIds.slice(start, start + CHUNK_QUERY_SIZE);
-          promises.push(
-            viewerRef.getObjectBoundingBoxes(modelId, batchIds).catch(() => null)
-          );
-        }
-        const results = await Promise.all(promises);
-        for (const bboxes of results) {
-          if (bboxes && Array.isArray(bboxes)) {
-            for (const rawBox of bboxes) {
-              const parsed = extractBoundingBox(rawBox);
-              if (parsed && rawBox && rawBox.id !== undefined && rawBox.id !== null) {
-                collectedBoxes.push(parsed);
-                bboxMap.set(rawBox.id, parsed);
-                bboxMap.set(Number(rawBox.id), parsed);
-              }
-            }
-          }
-        }
-        await new Promise((r) => setTimeout(r, 0));
-      }
-
-      const unitScale = determineUnitScaleFactor(collectedBoxes);
-      const iconSize = Math.max(90, Math.round(210 * Number(labelConfig.scale || 1.15)));
-
-      for (let i = 0; i < modelObjects.length; i++) {
-        if (isLabelLoadingCancelled) break;
-        const obj = modelObjects[i];
-        const bbox = bboxMap.get(obj.id) || bboxMap.get(Number(obj.id));
-        if (!bbox || !bbox.min || !bbox.max) continue;
-
-        const category = classifyObjectCategory(obj);
-
-        const rawX = (Number(bbox.min.x) + Number(bbox.max.x)) / 2;
-        const rawY = (Number(bbox.min.y) + Number(bbox.max.y)) / 2;
-        const rawZ = labelConfig.anchorPos === "centroid"
-          ? ((Number(bbox.min.z) + Number(bbox.max.z)) / 2)
-          : Number(bbox.max.z);
-
-        if (!isFinite(rawX) || !isFinite(rawY) || !isFinite(rawZ)) continue;
-
-        const centerX = rawX * unitScale;
-        const centerY = rawY * unitScale;
-        const targetZ = (rawZ * unitScale) + (labelConfig.anchorPos === "centroid" ? 0 : Number(labelConfig.zOffset || 0.0));
-
-        if (!isFinite(centerX) || !isFinite(centerY) || !isFinite(targetZ)) continue;
-        if (Math.abs(centerX) > 100000 || Math.abs(centerY) > 100000 || Math.abs(targetZ) > 100000) continue;
-
-        const { text: labelText, subText, isFallback } = getFormattedLabelText(obj, currentLabelField);
-        if (!labelText) continue;
-
-        const effectiveColor = (labelConfig.colorByCategory && CATEGORY_COLORS[category])
-          ? CATEGORY_COLORS[category]
-          : labelConfig.bgColor;
-
-        const cacheKey = `${labelText}__${subText || ""}__${labelConfig.badgeMode}__${effectiveColor}__${labelConfig.scale}__${category}`;
-        let badgeData = canvasCache.get(cacheKey);
-        if (!badgeData) {
-          if (labelConfig.badgeMode === "pinMarker") {
-            badgeData = createPinMarkerCanvas(effectiveColor, iconSymbol);
-          } else {
-            badgeData = createLabelBadgeCanvas(labelText, iconSymbol, subText, category);
-          }
-          canvasCache.set(cacheKey, badgeData);
-        }
-
-        const numericId = globalIconIdCounter++;
-
-        const pointIcon = {
-          id: numericId,
-          iconPath: badgeData.dataUrl,
-          size: iconSize,
-          position: { x: centerX, y: centerY, z: targetZ },
-          icon: badgeData.dataUrl,
-          image: badgeData.dataUrl,
-          label: labelText,
-          text: buildTooltipText(obj),
-        };
-
-        additionalIcons.push(pointIcon);
-        successfulAdditional.push({
-          obj,
-          text: labelText,
-          subText,
-          position: pointIcon.position,
-          iconId: numericId,
-          isFallback,
-          category,
-        });
-      }
-    }
-
-    const ADD_CHUNK_SIZE = 40;
-    for (let c = 0; c < additionalIcons.length; c += ADD_CHUNK_SIZE) {
-      if (isLabelLoadingCancelled) break;
-      const chunk = additionalIcons.slice(c, c + ADD_CHUNK_SIZE);
-      try {
-        await viewerRef.addIcon(chunk);
-      } catch (err) {
-        for (const icon of chunk) {
-          try { await viewerRef.addIcon(icon); } catch (e) {}
-        }
-      }
-      await new Promise((r) => setTimeout(r, 16));
-    }
-
-    labeledObjects.push(...successfulAdditional);
-    activeIconCount = labeledObjects.length;
-    updateUIState(labeledObjects.length, null, labeledObjects.length + pendingObjectsToStream.length);
-    renderPreviewList();
-  } catch (err) {
-    console.error("[LabelManager] Lỗi khi tải thêm nhãn:", err);
-  } finally {
-    isLabelLoadingActive = false;
-    showProgressBar(false);
-    showStopButton(false);
+    group.append(heading, values);
+    container.append(group);
   }
 }
 

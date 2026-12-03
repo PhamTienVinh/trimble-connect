@@ -2820,3 +2820,88 @@ tr.container-selected td {
 }
 
 
+.object-filters > summary, .label-object-details summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+
+.object-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(70px, .55fr) auto;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.object-filter-value {
+  grid-area: 2 / 1 / 3 / 3;
+  min-width: 0;
+  padding: 6px 8px;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+.object-filter-row select {
+  width: 100%;
+  min-width: 0;
+}
+
+.object-filter-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.object-filter-actions button:disabled, #select-filter-results:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.object-scan-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.object-scan-status:empty {
+  display: none;
+}
+
+.label-preview-list .label-preview-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  text-align: left;
+  color: inherit;
+}
+
+.label-preview-item > span, .label-object-details > p {
+  color: var(--text-muted);
+}
+
+.label-page-controls {
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.label-object-details {
+  padding: 10px;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.label-object-details dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 4px 8px;
+}
+
+.label-object-details dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
