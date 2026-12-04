@@ -58,6 +58,16 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
         { name: "GrossWeight", value: 450, type: 3 },
         { name: "Weight per unit length", value: 5000, type: 3 },
       ] },
+      { name: "Qto_BeamBaseQuantities", properties: [
+        { name: "Length", value: 6175.125, type: 0 },
+        { name: "Width", value: 9800, type: 0 },
+        { name: "OuterSurfaceArea", value: "2500000 mm²" },
+        { name: "CrossSectionArea", value: "120 cm²" },
+        { name: "NetSurfaceArea", value: 2.49, type: 1 },
+        { name: "GrossVolume", value: "0,5 m³" },
+        { name: "NetVolume", value: "480000000 mm³" },
+      ] },
+      { name: "Custom", properties: [{ name: "Length (m)", value: 100 }, { name: "NetVolume (m³)", value: 8 }] },
     ] };
     const wall = { id: 7, class: "IfcWall", product: { name: "Wall 7" }, properties: [
       { name: "Revit Identity", properties: [{ name: "Family", value: "Basic Wall" },
@@ -65,7 +75,9 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
       { name: "Materials", properties: [{ name: "Structural Material", value: "Concrete" },
         { name: "Mass Density", value: "2,35 t/m³" }] },
       { name: "Qto_WallBaseQuantities", properties: [{ name: "NetVolume", value: 1.5, type: 2 },
-        { name: "GrossVolume", value: 2, type: 2 }] },
+        { name: "GrossVolume", value: 2, type: 2 }, { name: "Length", value: 7200, type: 0 },
+        { name: "GrossSideArea", value: 12, type: 1 }, { name: "NetSideArea", value: 10, type: 1 },
+        { name: "GrossFootprintArea", value: 20, type: 1 }] },
     ] };
     const assembly = { id: 90, class: "IfcElementAssembly", product: { name: "Frame" }, properties: [
       { name: "Tekla Assembly", properties: [{ name: "ASSEMBLY_POS", value: "A-7" },
@@ -103,6 +115,12 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(beamRecord.netWeight, 400);
     assert.equal(beamRecord.grossWeight, 450);
     assert.equal(beamRecord.weightSource, "ifc");
+    assert.equal(beamRecord.length, 6.175125);
+    assert.match(beamRecord.lengthSource, /Qto_BeamBaseQuantities \/ Length/);
+    assert.equal(beamRecord.netArea, 2.49);
+    assert.equal(beamRecord.grossArea, 2.524);
+    assert.ok(Math.abs(beamRecord.netVolume - 0.48) < 1e-12);
+    assert.equal(beamRecord.grossVolume, 0.5);
     assert.equal(explorer.getAllObjects().find(({ id }) => id === 90).weight, 1000);
     const wallRecord = explorer.getAllObjects().find(({ modelId }) => modelId === "revit");
     assert.equal(wallRecord.sourceApp, "Revit");
@@ -114,6 +132,10 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(wallRecord.grossWeight, 4700);
     assert.equal(wallRecord.densitySource, "ifc");
     assert.equal(wallRecord.massMaterial, "Bê tông");
+    assert.equal(wallRecord.length, 7.2);
+    assert.equal(wallRecord.area, 10);
+    assert.equal(wallRecord.grossArea, 12);
+    assert.equal(wallRecord.areaBasis, "Mặt bên");
 
     document.getElementById("search-input").value = "Wall 7";
     document.getElementById("select-filter-results").dispatchEvent(new Event("click"));
@@ -154,6 +176,20 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     revitCatalog.objects[7].properties.push({
       name: "Ifc Material", properties: [{ name: "Name", value: "COL250X250" }],
     });
+    revitCatalog.objects[8].properties = [{ name: "Dimensions", properties: [
+      { name: "Arc Length (m)", value: "7,853981633974483" },
+      { name: "Length", value: 7000, type: 0 },
+      { name: "Perimeter", value: 30000, type: 0 },
+     ] }];
+    revitCatalog.objects[9].properties = [{ name: "Curve Axis", properties: [
+      { name: "Centerline Radius", value: 5000, type: 0 },
+      { name: "Sweep Angle", value: 90, type: 4 },
+      { name: "Chord Length", value: 7071, type: 0 },
+    ] }];
+    revitCatalog.objects[10].properties = [{ name: "Dimensions", properties: [
+      { name: "Chord Length", value: 7071, type: 0 }, { name: "Perimeter", value: 25000, type: 0 },
+      { name: "Width", value: 500, type: 0 }, { name: "CrossSectionArea", value: 3, type: 1 },
+    ] }];
     const systemIcon = { id: 42 };
     const icons = new Map([[42, systemIcon]]);
     viewer.getObjects = async () => catalogs;
@@ -199,6 +235,12 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(mass(7).netWeight, 78.5);
     assert.equal(mass(8).netWeight, 3000);
     assert.equal(mass(9).netWeight, 0);
+    assert.equal(mass(9).length, 7.853981633974483);
+    assert.match(mass(9).lengthSource, /Arc Length/);
+    assert.equal(mass(10).length, 5 * Math.PI / 2);
+    assert.match(mass(10).lengthSource, /bán kính tim/);
+    assert.equal(mass(11).length, 0);
+    assert.equal(mass(11).area, 0);
     assert.equal(explorer.getAllObjects().length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/data-uid=/g).length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/class="tree-group tree-group-leaf"/g).length, 2,

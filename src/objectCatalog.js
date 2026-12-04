@@ -28,10 +28,12 @@ export const FILTER_GROUPS = [
     ["metadataStatus", "Trạng thái thuộc tính"],
   ]],
   ["Định lượng", [
+    ["length", "Chiều dài (m)", true], ["lengthSource", "Nguồn chiều dài"],
+    ["weight", "Khối lượng (kg)", true], ["area", "Diện tích (m²)", true], ["volume", "Thể tích (m³)", true],
     ["netWeight", "Khối lượng net (kg)", true], ["grossWeight", "Khối lượng gross (kg)", true],
     ["netVolume", "Thể tích net (m³)", true], ["grossVolume", "Thể tích gross (m³)", true],
     ["netArea", "Diện tích net (m²)", true], ["grossArea", "Diện tích gross (m²)", true],
-    ["length", "Chiều dài theo dữ liệu model", true], ["weightSource", "Nguồn khối lượng"],
+    ["areaBasis", "Cơ sở diện tích"], ["weightSource", "Nguồn khối lượng"],
   ]],
 ];
 

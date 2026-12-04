@@ -5,12 +5,13 @@ import {
   getSelectedObjects,
 } from "./objectExplorer.js";
 import { FILTER_GROUPS, normalizeSearchText, objectKey, propertyEntries, readField } from "./objectCatalog.js";
-import { QUANTITIES } from "./statisticsData.js";
-import { massSourceLabel, objectMass } from "./massQuantities.js";
+import { QUANTITIES, toStatisticsObject } from "./statisticsData.js";
+import { massSourceLabel } from "./massQuantities.js";
 import { icon } from "./panelIcons.js";
 
 const integer = new Intl.NumberFormat("vi-VN");
-const massNumber = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 6 });
+const quantityNumbers = new Map(QUANTITIES.map(({ key, digits }) =>
+  [key, new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits })]));
 const summaryFields = [
   ["partPos", "Mã cấu kiện"], ["assemblyPos", "Mã cụm"], ["assemblyPosCode", "Mã vị trí cụm"],
   ["profile", "Tiết diện"], ["material", "Vật liệu"], ["level", "Tầng"],
@@ -72,31 +73,43 @@ function renderFields(rows) {
   return list;
 }
 
-function renderMass(obj) {
-  const { grossWeight, netWeight } = objectMass(obj);
+function renderMeasurement(obj, { key, label, unit, gross, net }) {
   const section = document.createElement("section");
-  section.className = "inspector-mass";
+  section.className = key === "weight" ? "inspector-quantity inspector-mass" : "inspector-quantity";
   const heading = document.createElement("h3");
-  heading.textContent = obj.massMaterial ? "Khối lượng " + obj.massMaterial.toLocaleLowerCase("vi") : "Khối lượng";
-  const source = document.createElement("p");
-  const density = obj.weightSource === "calculated" && obj.density > 0
-    ? " · " + massNumber.format(obj.density) + " kg/m³" : "";
-  source.textContent = massSourceLabel(obj) + density;
+  heading.textContent = key === "weight" && obj.massMaterial ? label + " " + obj.massMaterial.toLocaleLowerCase("vi") : label;
+  section.append(heading);
+  const number = quantityNumbers.get(key);
   const values = document.createElement("dl");
-  values.className = "inspector-mass-values";
-  for (const [label, mass] of [["Gross", grossWeight], ["Net", netWeight]]) {
-    if (!(mass > 0)) continue;
+  values.className = "inspector-quantity-values";
+  const variants = [["Gross", obj[gross]], ["Net", obj[net]]].filter(([, value]) => value > 0);
+  const rows = variants.length && variants.some(([, value]) => value === obj[key])
+    ? variants : [["Giá trị", obj[key]], ...variants];
+  for (const [basis, quantity] of rows) {
+    if (!(quantity > 0)) continue;
     const pair = document.createElement("div");
-    const key = document.createElement("dt");
+    const term = document.createElement("dt");
     const value = document.createElement("dd");
-    key.textContent = label;
-    value.textContent = massNumber.format(mass) + " kg";
-    pair.append(key, value);
+    term.textContent = basis;
+    if (rows.length === 1 && basis === "Giá trị") term.hidden = true;
+    value.textContent = number.format(quantity) + " " + unit;
+    pair.append(term, value);
     values.append(pair);
   }
-  section.append(heading);
   if (values.childElementCount) section.append(values);
-  section.append(source);
+  let source = "";
+  if (!obj[key]) source = "Chưa có dữ liệu";
+  else if (key === "weight") {
+    source = massSourceLabel(obj);
+    if (obj.weightSource === "calculated" && obj.density > 0) source += " · " + number.format(obj.density) + " kg/m³";
+  } else if (key === "length") source = obj.lengthSource;
+  else if (key === "area" ? obj.areaEstimated : obj.boltEstimated) source = "Ước tính từ kích thước bu lông";
+  else if (key === "area") source = obj.areaBasis;
+  if (source) {
+    const note = document.createElement("p");
+    note.textContent = source;
+    section.append(note);
+  }
   return section;
 }
 
@@ -180,7 +193,7 @@ export function initObjectInspector(viewer) {
         tableRow = document.createElement("tr");
         tableRow.className = "stats-inspector-row";
         const cell = tableRow.insertCell();
-        cell.colSpan = 5;
+        cell.colSpan = QUANTITIES.length + 2;
         cell.append(panel);
         row.after(tableRow);
       }
@@ -209,15 +222,9 @@ export function initObjectInspector(viewer) {
   function renderObject(obj) {
     by("#inspector-title").textContent = displayName(obj);
     by(".inspector-identity").textContent = [obj.modelName, obj.sourceApp, obj.ifcClass].filter(Boolean).join(" · ");
-    const quantities = QUANTITIES.filter(({ unit }) => unit !== "kg").flatMap(({ label, unit, gross, net, digits }) => {
-      const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits });
-      return [["Gross", gross], ["Net", net]].flatMap(([basis, key]) => {
-        const [value] = readField(obj, key);
-        return typeof value === "number" && Number.isFinite(value) ? [[label + " " + basis, number.format(value) + " " + unit]] : [];
-      });
-    });
-    measurement.append(renderMass(obj));
-    body.append(renderFields([...summaryRows(obj), ...quantities]));
+    const quantities = toStatisticsObject(obj);
+    measurement.append(...QUANTITIES.map((metric) => renderMeasurement(quantities, metric)));
+    body.append(renderFields(summaryRows(obj)));
     const raw = document.createElement("details");
     raw.className = "inspector-raw";
     const groups = propertyGroups(obj);

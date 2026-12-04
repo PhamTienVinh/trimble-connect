@@ -12,7 +12,7 @@
 import XLSX from "xlsx-js-style";
 import { objectKey } from "./objectCatalog.js";
 import { massSourceLabel } from "./massQuantities.js";
-import { quantityTotals, toStatisticsObject } from "./statisticsData.js";
+import { QUANTITIES, quantityTotals, toStatisticsObject } from "./statisticsData.js";
 
 // ── Red pastel color styles ──
 const border_thin = {
@@ -32,6 +32,15 @@ const S = {
   footer:  { font:{bold:true,sz:10,color:{rgb:"FFFFFF"}}, fill:{fgColor:{rgb:"A93226"}}, border:border_thin },
   info:    { font:{sz:10,italic:true,color:{rgb:"C0392B"}} },
 };
+
+const basisHeaders = [
+  "Thể tích Gross (m³)", "Thể tích Net (m³)", "Diện tích Gross (m²)", "Diện tích Net (m²)",
+  "Khối lượng Gross (kg)", "Khối lượng Net (kg)",
+];
+const primaryHeaders = QUANTITIES.map(({ label, unit }) => label + " (" + unit + ")");
+const quantityHeaders = [...basisHeaders, ...primaryHeaders];
+const quantityWidths = quantityHeaders.map(() => ({ wch: 22 }));
+const primaryNote = "Số liệu chính ưu tiên Net, sau đó giá trị chung của mô hình, cuối cùng Gross. Ô trống là dữ liệu chưa có.";
 
 function applyStyle(ws, row, col, style) {
   const addr = XLSX.utils.encode_cell({r:row,c:col});
@@ -66,6 +75,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   const dateStr = now.toISOString().slice(0, 10);
   const timeStr = now.toLocaleTimeString("vi-VN");
 
+  XLSX.utils.book_append_sheet(wb, createQuantitySheet(data, grand, scopeLabel), "Định lượng");
+
   // ══════════════════════════════════════════════════════════════════════════
   // ── Sheet 1: Tổng hợp (Grouped by current filter) ──
   // ══════════════════════════════════════════════════════════════════════════
@@ -83,8 +94,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     [`Chế độ: ${scopeLabel}`],
     [`Nhóm theo: ${getGroupLabel(groupBy)}`],
     [`Tổng số đối tượng: ${data.length}`],
-    [],
-    [getGroupLabel(groupBy), "Số lượng", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
+    [primaryNote],
+    [getGroupLabel(groupBy), "Số lượng", ...quantityHeaders],
   ];
 
   const summaryRows = [];
@@ -97,17 +108,18 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   summaryRows.push(["TỔNG CỘNG", data.length, ...quantityCells(grand)]);
 
   const wsSummary = XLSX.utils.aoa_to_sheet([...summaryHeader, ...summaryRows]);
-  wsSummary["!cols"] = [{ wch: 35 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
-  wsSummary["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }];
-  styleRow(wsSummary, 0, 8, S.title);
-  for (let i=1;i<5;i++) styleRow(wsSummary, i, 8, S.info);
-  styleRow(wsSummary, 6, 8, S.header);
+  const summaryWidth = summaryHeader[6].length;
+  wsSummary["!cols"] = [{ wch: 35 }, { wch: 12 }, ...quantityWidths];
+  wsSummary["!merges"] = [0, 5].map((row) => ({ s: { r: row, c: 0 }, e: { r: row, c: summaryWidth - 1 } }));
+  styleRow(wsSummary, 0, summaryWidth, S.title);
+  for (let i = 1; i < 6; i++) styleRow(wsSummary, i, summaryWidth, S.info);
+  styleRow(wsSummary, 6, summaryWidth, S.header);
   const dataStart = 7;
   for (let i=0; i<summaryRows.length; i++) {
     const rowIdx = dataStart + i;
     if (summaryRows[i].length === 0) continue;
-    if (summaryRows[i][0] === "TỔNG CỘNG") { styleRow(wsSummary, rowIdx, 8, S.footer); }
-    else { styleRow(wsSummary, rowIdx, 8, i % 2 === 0 ? S.data : S.dataAlt); }
+    if (summaryRows[i][0] === "TỔNG CỘNG") styleRow(wsSummary, rowIdx, summaryWidth, S.footer);
+    else styleRow(wsSummary, rowIdx, summaryWidth, i % 2 === 0 ? S.data : S.dataAlt);
   }
   XLSX.utils.book_append_sheet(wb, wsSummary, "Tổng hợp");
 
@@ -122,12 +134,13 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       "STT", "Tên", "Profile", "Reference", "IFC Class", "Object Type",
       "Assembly Pos", "Assembly Name", "Assembly Code",
       "Group", "Vật liệu",
-      "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)",
+      ...basisHeaders,
       "Bolt Standard", "Bolt Size", "Bolt Length", "Bolt Grade",
       "Bolt Count", "Nut Type", "Nut Count", "Washer Type", "Washer Count",
       "Model", "Runtime ID", "Phần mềm nguồn", "Trạng thái thuộc tính", "Part Pos",
       "Revit Category", "Revit Family", "Revit Type", "Tầng", "Workset", "Phase", "Revit Assembly Code", "Nguồn khối lượng",
       "Khối lượng riêng dùng để tính (kg/m³)", "Nhóm khối lượng",
+      ...primaryHeaders, "Nguồn chiều dài", "Cơ sở diện tích", "Nguồn thể tích", "Nguồn diện tích",
     ],
   ];
 
@@ -173,7 +186,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       obj.ifcClass || "", obj.type || "",
       obj.assemblyPos || "", obj.assemblyName || "", obj.assemblyPosCode || "",
       obj.group || "", obj.material || "",
-      ...quantityCells(obj, true),
+      ...basisCells(obj),
       obj.boltStandard || obj.boltFullName || "", obj.boltSize || "",
       obj.boltLength || "", obj.boltGrade || "",
       obj.boltCount || "", obj.nutType || "", obj.nutCount || "",
@@ -183,14 +196,18 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       obj.classification, massSourceLabel(obj),
       obj.weightSource === "calculated" && obj.density > 0 ? obj.density : "",
       obj.massMaterial || "",
+      ...primaryCells(obj), obj.lengthSource || "", obj.areaBasis || "",
+      obj.boltEstimated ? "Ước tính từ kích thước bu lông" : obj.volume ? "Từ mô hình" : "",
+      obj.areaEstimated ? "Ước tính từ kích thước bu lông" : obj.area ? "Từ mô hình" : "",
     ]);
   }
 
-  detailRows.push([]);
-  detailRows.push([
-    "", "TỔNG CỘNG", "", "", "", "", "", "", "", "", "",
-    ...quantityCells(grand),
-  ]);
+  const detailColumns = detailHeader[3];
+  const detailTotal = Array(detailColumns.length).fill("");
+  detailTotal[1] = "TỔNG CỘNG";
+  detailTotal.splice(detailColumns.indexOf(basisHeaders[0]), basisHeaders.length, ...basisCells(grand));
+  detailTotal.splice(detailColumns.indexOf(primaryHeaders[0]), primaryHeaders.length, ...primaryCells(grand));
+  detailRows.push([], detailTotal);
 
   const wsDetail = XLSX.utils.aoa_to_sheet([...detailHeader, ...detailRows]);
   wsDetail["!cols"] = [
@@ -201,6 +218,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 10 },
     { wch: 25 }, { wch: 14 }, { wch: 20 }, { wch: 23 }, { wch: 16 },
     { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 56 }, { wch: 38 }, { wch: 20 },
+    ...quantityWidths.slice(basisHeaders.length), { wch: 54 }, { wch: 28 }, { wch: 36 }, { wch: 36 },
   ];
   const colCount = detailHeader[3].length - 1;
   const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: colCount } }];
@@ -234,9 +252,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
         [`Ngày xuất: ${dateStr} | ${savedContainers.length} containers | ${data.length} đối tượng`],
         [],
         ["Assembly Pos", "Assembly Name", "Position Code", "Tên Container",
-         "Children", "Tên", "Profile", "IFC Class",
-         "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)",
-         "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
+         "Children", "Tên", "Profile", "IFC Class", ...quantityHeaders],
       ];
 
       const dataLookup = new Map(data.map((obj) => [objectKey(obj), obj]));
@@ -276,7 +292,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
           containerRows.push([
             "", "", "", "",
             "", child.name || "", child.profile || "", child.ifcClass || "",
-            ...quantityCells(child, true),
+            ...quantityCells(child),
           ]);
         }
       }
@@ -290,33 +306,33 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       ]);
 
       const wsContainer = XLSX.utils.aoa_to_sheet(containerRows);
+      const containerWidth = containerRows[3].length;
       wsContainer["!cols"] = [
         { wch: 18 }, { wch: 25 }, { wch: 18 }, { wch: 28 },
         { wch: 10 }, { wch: 28 }, { wch: 18 }, { wch: 22 },
-        { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 },
-        { wch: 22 }, { wch: 22 },
+        ...quantityWidths,
       ];
-      wsContainer["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 13 } }];
-      styleRow(wsContainer, 0, 14, S.title);
-      styleRow(wsContainer, 1, 14, S.info);
-      styleRow(wsContainer, 3, 14, S.header);
+      wsContainer["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: containerWidth - 1 } }];
+      styleRow(wsContainer, 0, containerWidth, S.title);
+      styleRow(wsContainer, 1, containerWidth, S.info);
+      styleRow(wsContainer, 3, containerWidth, S.header);
       let alt = 0;
       for (let i = 4; i < containerRows.length; i++) {
         const row = containerRows[i];
         if (!row || row.length === 0) continue;
         const v0 = String(row[0] || "");
         const v4 = row[4]; // children count
-        if (v0 === "TỔNG CỘNG") { styleRow(wsContainer, i, 14, S.footer); }
+        if (v0 === "TỔNG CỘNG") { styleRow(wsContainer, i, containerWidth, S.footer); }
         else if (v0 || row[1] || row[2] || row[3]) {
           // Container header row (has pos/name/code/containerName)
           if (typeof v4 === "number" && v4 > 0) {
-            styleRow(wsContainer, i, 14, S.grp1);
+            styleRow(wsContainer, i, containerWidth, S.grp1);
           } else {
-            styleRow(wsContainer, i, 14, alt % 2 === 0 ? S.data : S.dataAlt); alt++;
+            styleRow(wsContainer, i, containerWidth, alt % 2 === 0 ? S.data : S.dataAlt); alt++;
           }
         } else {
           // Child row
-          styleRow(wsContainer, i, 14, alt % 2 === 0 ? S.data : S.dataAlt); alt++;
+          styleRow(wsContainer, i, containerWidth, alt % 2 === 0 ? S.data : S.dataAlt); alt++;
         }
       }
       XLSX.utils.book_append_sheet(wb, wsContainer, "Theo Assembly Container");
@@ -356,7 +372,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       ["ASSEMBLY HIERARCHY — CẤU TRÚC PHÂN CẤP ĐẦY ĐỦ"],
       [`Ngày xuất: ${dateStr} | ${data.length} đối tượng`],
       [],
-      ["Assembly Code", "Assembly Name", "Assembly Pos", "Tên", "Profile", "IFC Class", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
+      ["Assembly Code", "Assembly Name", "Assembly Pos", "Tên", "Profile", "IFC Class", ...quantityHeaders],
     ];
 
     const codeMap = Object.create(null);
@@ -386,7 +402,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
 
           for (const child of items.sort((a,b) => (a.name||"").localeCompare(b.name||""))) {
             hierRows.push(["", "", "", child.name || "", child.profile || "", child.ifcClass || "",
-              ...quantityCells(child, true)]);
+              ...quantityCells(child)]);
           }
         }
       }
@@ -396,19 +412,20 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     hierRows.push(["TỔNG CỘNG", "", `${data.length} objects`, "", "", "", ...quantityCells(grand)]);
 
     const wsHier = XLSX.utils.aoa_to_sheet(hierRows);
-    wsHier["!cols"] = [{ wch: 25 }, { wch: 30 }, { wch: 25 }, { wch: 28 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
-    wsHier["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 11 } }];
-    styleRow(wsHier, 0, 12, S.title); styleRow(wsHier, 1, 12, S.info); styleRow(wsHier, 3, 12, S.header);
+    const hierarchyWidth = hierRows[3].length;
+    wsHier["!cols"] = [{ wch: 25 }, { wch: 30 }, { wch: 25 }, { wch: 28 }, { wch: 18 }, { wch: 22 }, ...quantityWidths];
+    wsHier["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: hierarchyWidth - 1 } }];
+    styleRow(wsHier, 0, hierarchyWidth, S.title); styleRow(wsHier, 1, hierarchyWidth, S.info); styleRow(wsHier, 3, hierarchyWidth, S.header);
     let altIdx = 0;
     for (let i = 4; i < hierRows.length; i++) {
       const row = hierRows[i];
       if (!row || row.length === 0) continue;
       const v0 = String(row[0] || ""); const v1 = String(row[1] || ""); const v2 = String(row[2] || "");
-      if (v0 === "TỔNG CỘNG") styleRow(wsHier, i, 12, S.footer);
-      else if (v0.startsWith("▶")) styleRow(wsHier, i, 12, S.grp1);
-      else if (v1.startsWith("▸")) styleRow(wsHier, i, 12, S.grp2);
-      else if (v2.startsWith("▹")) styleRow(wsHier, i, 12, S.grp3);
-      else { styleRow(wsHier, i, 12, altIdx % 2 === 0 ? S.data : S.dataAlt); altIdx++; }
+      if (v0 === "TỔNG CỘNG") styleRow(wsHier, i, hierarchyWidth, S.footer);
+      else if (v0.startsWith("▶")) styleRow(wsHier, i, hierarchyWidth, S.grp1);
+      else if (v1.startsWith("▸")) styleRow(wsHier, i, hierarchyWidth, S.grp2);
+      else if (v2.startsWith("▹")) styleRow(wsHier, i, hierarchyWidth, S.grp3);
+      else { styleRow(wsHier, i, hierarchyWidth, altIdx % 2 === 0 ? S.data : S.dataAlt); altIdx++; }
     }
     XLSX.utils.book_append_sheet(wb, wsHier, "Assembly Hierarchy");
   } catch (e) {
@@ -434,6 +451,28 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   console.log(`[ExcelExport] Exported ${data.length} records to ${filename}`);
 }
 
+function createQuantitySheet(data, grand, scopeLabel) {
+  const header = ["Mô hình", "Runtime ID", "Cấu kiện", ...primaryHeaders,
+    "Nguồn chiều dài", "Nguồn khối lượng", "Cơ sở diện tích"];
+  const rows = [["ĐỊNH LƯỢNG CẤU KIỆN"], [scopeLabel + " · " + primaryNote], header];
+  for (const obj of data) {
+    rows.push([obj.modelName || obj.modelId, obj.id, obj.name, ...primaryCells(obj),
+      obj.lengthSource || "", massSourceLabel(obj), obj.areaBasis || ""]);
+  }
+  rows.push(["TỔNG CỘNG", "", "", ...primaryCells(grand)]);
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  const lastColumn = header.length - 1;
+  sheet["!cols"] = [{ wch: 28 }, { wch: 14 }, { wch: 40 },
+    ...quantityWidths.slice(basisHeaders.length), { wch: 50 }, { wch: 50 }, { wch: 26 }];
+  sheet["!merges"] = [0, 1].map((row) => ({ s: { r: row, c: 0 }, e: { r: row, c: lastColumn } }));
+  sheet["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 2, c: 0 }, e: { r: rows.length - 2, c: lastColumn } }) };
+  styleRow(sheet, 0, header.length, S.title);
+  styleRow(sheet, 1, header.length, S.info);
+  styleRow(sheet, 2, header.length, S.header);
+  styleRow(sheet, rows.length - 1, header.length, S.footer);
+  return sheet;
+}
+
 function createGroupSheet(data, groupBy, label, totals, grand) {
   const groups = Object.create(null);
   for (const obj of data) {
@@ -444,7 +483,7 @@ function createGroupSheet(data, groupBy, label, totals, grand) {
   const rows = [
     [`THỐNG KÊ THEO ${label.toUpperCase()}`],
     [],
-    [label, "Số lượng", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
+    [label, "Số lượng", ...quantityHeaders],
   ];
 
   for (const key of Object.keys(groups).sort()) {
@@ -455,16 +494,17 @@ function createGroupSheet(data, groupBy, label, totals, grand) {
   rows.push(["TỔNG CỘNG", data.length, ...quantityCells(grand)]);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws["!cols"] = [{ wch: 35 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
-  ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }];
-  styleRow(ws, 0, 8, S.title); styleRow(ws, 2, 8, S.header);
+  const groupWidth = rows[2].length;
+  ws["!cols"] = [{ wch: 35 }, { wch: 12 }, ...quantityWidths];
+  ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: groupWidth - 1 } }];
+  styleRow(ws, 0, groupWidth, S.title); styleRow(ws, 2, groupWidth, S.header);
   let alt = 0;
   for (let i = 3; i < rows.length; i++) {
     const row = rows[i];
     if (!row || row.length === 0) continue;
     const v0 = String(row[0] || "");
-    if (v0 === "TỔNG CỘNG") styleRow(ws, i, 8, S.footer);
-    else { styleRow(ws, i, 8, alt % 2 === 0 ? S.data : S.dataAlt); alt++; }
+    if (v0 === "TỔNG CỘNG") styleRow(ws, i, groupWidth, S.footer);
+    else { styleRow(ws, i, groupWidth, alt % 2 === 0 ? S.data : S.dataAlt); alt++; }
   }
   return ws;
 }
@@ -509,12 +549,17 @@ function getGroupLabel(groupBy) {
   }
 }
 
-function quantityCells(quantity, detail = false) {
+const numericCell = (value) => Number.isFinite(value) && value > 0 ? value : "";
+
+function basisCells(quantity) {
   const { grossVolume, netVolume, grossArea, netArea, grossWeight, netWeight } = quantity;
-  const massCell = (mass) => detail ? (mass > 0 ? r(mass, 6) : "") : r(mass, 2);
-  return [r(grossVolume, 6), r(netVolume, 6), r(grossArea, 4), r(netArea, 4), massCell(grossWeight), massCell(netWeight)];
+  return [grossVolume, netVolume, grossArea, netArea, grossWeight, netWeight].map(numericCell);
 }
 
-function r(n, d) {
-  return Number(Number(n || 0).toFixed(d));
+function primaryCells(quantity) {
+  return QUANTITIES.map(({ key }) => numericCell(quantity[key]));
+}
+
+function quantityCells(quantity) {
+  return [...basisCells(quantity), ...primaryCells(quantity)];
 }

@@ -11,8 +11,8 @@
   <meta http-equiv="Expires" content="0" />
   <title>DDC Statistics</title>
   <meta name="description" content="Trimble Connect Extension - DDC Statistics" />
-  <script type="module" crossorigin src="./assets/index-Ct7pueku.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-VNMO1Cdi.css">
+  <script type="module" crossorigin src="./assets/index-DlEEdtLO.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-1Y3LbTQH.css">
 </head>
 
 <body>
@@ -196,7 +196,7 @@
             <input id="stats-search" type="search" aria-label="Tìm nhóm hoặc cấu kiện" placeholder="Tìm nhóm, tên, mã hoặc mô hình…" autocomplete="off" />
           </div>
           <div class="metric-switch" id="stats-metric-switch" role="group" aria-label="Kiểu số liệu">
-            <button type="button" data-mode="all" aria-pressed="true">Gross + Net</button>
+            <button type="button" data-mode="all" aria-pressed="true" title="Ưu tiên Net, sau đó số chung của mô hình, cuối cùng Gross">Số liệu chính</button>
             <button type="button" data-mode="gross" aria-pressed="false">Gross</button>
             <button type="button" data-mode="net" aria-pressed="false">Net</button>
           </div>
@@ -206,11 +206,12 @@
           <table id="stats-table" role="table" aria-label="Định lượng theo nhóm" hidden>
             <thead role="rowgroup">
               <tr role="row">
-              <th scope="col" role="columnheader">Nhóm / cấu kiện</th>
+                <th scope="col" role="columnheader">Nhóm / cấu kiện</th>
                 <th scope="col" role="columnheader">Số lượng</th>
-                <th scope="col" role="columnheader">Thể tích <span>m³</span></th>
-                <th scope="col" role="columnheader">Diện tích <span>m²</span></th>
+                <th scope="col" role="columnheader">Chiều dài <span>m</span></th>
                 <th scope="col" role="columnheader">Khối lượng <span>kg</span></th>
+                <th scope="col" role="columnheader">Diện tích <span>m²</span></th>
+                <th scope="col" role="columnheader">Thể tích <span>m³</span></th>
               </tr>
             </thead>
             <tbody id="stats-table-body" role="rowgroup"></tbody>

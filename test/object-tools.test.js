@@ -105,10 +105,19 @@ test("Excel preserves the filtered scope and distinct records sharing a runtime 
   assert.ok(detail.some((row) => row[27] === 8));
 });
 
-test("Excel keeps Assembly and component mass on detail rows and avoids duplicate totals", () => {
-  const header = { id: 1, modelId: "tekla", name: "Cụm dầm", isAssemblyContainer: true, assemblyWeight: 981.25, assemblyWeightSource: "ifc" };
-  const steel = { id: 2, modelId: "tekla", name: "THÉP I", weight: 981.25, weightSource: "calculated", density: 7850, massMaterial: "Thép" };
-  const concrete = { id: 3, modelId: "revit", name: "Vách bê tông", grossWeight: 4700, netWeight: 3525, weightSource: "ifc", massMaterial: "Bê tông" };
+test("Excel keeps four quantities as numbers, preserves their basis and avoids duplicate assembly totals", () => {
+  const header = {
+    id: 1, modelId: "tekla", name: "Cụm dầm", isAssemblyContainer: true,
+    assemblyWeight: 981.25, assemblyWeightSource: "ifc", length: 12, area: 22, volume: 2,
+  };
+  const steel = {
+    id: 2, modelId: "tekla", name: "THÉP I", weight: 981.25, weightSource: "calculated", density: 7850, massMaterial: "Thép",
+    length: 7.85398163397448, lengthSource: "Qto_BeamBaseQuantities / Arc Length", area: 0.000012345, volume: 0.00000012345,
+  };
+  const concrete = {
+    id: 3, modelId: "revit", name: "Vách bê tông", weightSource: "ifc", massMaterial: "Bê tông",
+    grossWeight: 4700, netWeight: 3525, grossArea: 12, netArea: 10, grossVolume: 2, netVolume: 1.5, length: 4,
+  };
   const missing = { id: 4, modelId: "tekla", name: "Chưa có khối lượng" };
   const getContainer = (row) => row.id === 2 || row.id === 4 ? header : null;
   const writeFile = XLSX.writeFile;
@@ -118,8 +127,11 @@ test("Excel keeps Assembly and component mass on detail rows and avoids duplicat
     exportToExcel(rows, "assemblyContainer", true, { contributions, savedContainers: [header], getChildrenFn: () => [steel, missing] });
     const book = XLSX.read(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }), { type: "buffer" });
     const sheet = (name) => XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1 });
-    assert.equal(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG")[7], totals.netWeight);
-    assert.equal(sheet("Theo Vật liệu").find(([row]) => row === "TỔNG CỘNG")[7], totals.netWeight);
+    const expected = [totals.length, totals.weight, totals.area, totals.volume];
+    assert.deepEqual(sheet("Định lượng").find(([row]) => row === "TỔNG CỘNG").slice(3, 7), expected);
+    assert.deepEqual(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG").slice(8, 12), expected);
+    assert.deepEqual(sheet("Theo Vật liệu").find(([row]) => row === "TỔNG CỘNG").slice(8, 12), expected);
+    assert.deepEqual(sheet("Assembly Hierarchy").find(([row]) => row === "TỔNG CỘNG").slice(12, 16), expected);
     return sheet;
   };
   try {
@@ -127,19 +139,24 @@ test("Excel keeps Assembly and component mass on detail rows and avoids duplicat
     const sheet = exportRecords([header, steel, concrete, missing]);
     const detail = sheet("Chi tiết");
     const byId = (id) => detail.find((row) => row[27] === id);
-    assert.deepEqual(byId(1).slice(15, 17), [981.25, 981.25]);
-    assert.deepEqual(byId(2).slice(15, 17), [981.25, 981.25]);
+    assert.deepEqual(sheet("Định lượng").find((row) => row[1] === 2).slice(3, 7),
+      [steel.length, steel.weight, steel.area, steel.volume]);
+    assert.deepEqual(byId(1).slice(41, 45), [12, 981.25, 22, 2]);
+    assert.deepEqual(byId(2).slice(15, 17), ["", ""]);
+    assert.deepEqual(byId(2).slice(41, 46), [steel.length, 981.25, steel.area, steel.volume, steel.lengthSource]);
     assert.deepEqual(byId(3).slice(15, 17), [4700, 3525]);
+    assert.deepEqual(byId(3).slice(41, 45), [4, 3525, 10, 1.5]);
     assert.equal(byId(2)[39], 7850);
     assert.equal(byId(2)[40], "Thép");
     assert.equal(byId(3)[40], "Bê tông");
     assert.match(byId(2)[38], /Ước tính/);
     assert.equal(byId(4)[15], "");
     assert.equal(byId(4)[38], "Chưa có dữ liệu");
-    assert.equal(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG")[7], 4506.25);
-    assert.equal(sheet("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG")[13], 981.25);
+    assert.equal(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG")[9], 4506.25);
+    assert.deepEqual(sheet("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG").slice(14, 18),
+      [steel.length, steel.weight, steel.area, steel.volume]);
     const assemblyOnly = exportRecords([header]);
-    assert.equal(assemblyOnly("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG")[13], 981.25);
+    assert.equal(assemblyOnly("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG")[15], 981.25);
   } finally {
     XLSX.writeFile = writeFile;
   }

@@ -103,7 +103,7 @@ function getStatistics() {
 function updateStatistics() {
   if (!byId("tab-statistics").classList.contains("active")) return;
   result = getStatistics();
-  const { rows, groups, missing, totals } = result;
+  const { rows, groups, coverage, totals } = result;
   const scope = byId("stats-filter-scope").value;
   const searched = Boolean(byId("stats-search").value.trim());
   if (searched && groups.length === 1 && !opened.has(groups[0].key)) {
@@ -112,18 +112,19 @@ function updateStatistics() {
   byId("stats-result-count").textContent = integer.format(rows.length) + " đối tượng";
   const metrics = byId("stats-metrics");
   metrics.hidden = !rows.length;
-  metrics.innerHTML = rows.length ? QUANTITIES.map(({ label, unit, gross, net, digits }) =>
+  metrics.innerHTML = rows.length ? QUANTITIES.map(({ key, label, unit, gross, net, digits }) =>
     '<div class="stat-overview-metric"><div class="stat-overview-label">' + label + ' <span>' + unit + '</span></div>' +
-    metricLine(totals, "Gross", gross, digits) + metricLine(totals, "Net", net, digits) + '</div>').join("") : "";
+    metricValues(totals, { key, gross, net, digits }) + '</div>').join("") : "";
   byId("stats-scope-caption").textContent = byId("stats-filter-scope").selectedOptions[0]?.textContent || "";
   byId("stats-group-count").textContent = integer.format(groups.length) + " nhóm";
   const select = byId("btn-stats-select");
   select.disabled = !rows.length;
   setCommandText(select, rows.length ? "Chọn " + integer.format(rows.length) : "Chọn kết quả");
   select.setAttribute("aria-label", "Chọn " + integer.format(rows.length) + " cấu kiện trong kết quả thống kê");
-  byId("stats-quantity-status").textContent = missing
-    ? integer.format(missing) + " đối tượng chưa có số liệu định lượng."
-    : "";
+  const missingValues = QUANTITIES.filter(({ key }) => coverage[key])
+    .map(({ key, label }) => label.toLocaleLowerCase("vi") + " " + integer.format(coverage[key]));
+  byId("stats-quantity-status").textContent = missingValues.length
+    ? "Thiếu số liệu ở cấu kiện · " + missingValues.join(" · ") : "";
   byId("btn-export-scope").disabled = exporting || !rows.length;
   const empty = byId("stats-placeholder");
   empty.hidden = rows.length > 0;
@@ -137,13 +138,20 @@ function updateStatistics() {
 
 function metricLine(row, variant, key, digits) {
   const value = row[key] > 0 ? format.get(digits).format(row[key]) : "—";
-  return '<span class="metric-line" data-variant="' + variant + '"><small>' + variant + '</small><span>' + value + '</span></span>';
+  return '<span class="metric-line" data-variant="' + variant + '">' +
+    (variant === "Gross" || variant === "Net" ? '<small>' + variant + '</small>' : '') +
+    '<span>' + value + '</span></span>';
+}
+
+function metricValues(row, { key, gross, net, digits }) {
+  if (!gross) return metricLine(row, "Length", key, digits);
+  return metricLine(row, "Principal", key, digits) + metricLine(row, "Gross", gross, digits) + metricLine(row, "Net", net, digits);
 }
 
 function metricCells(row) {
-  return QUANTITIES.map(({ label, unit, gross, net, digits }) =>
+  return QUANTITIES.map(({ key, label, unit, gross, net, digits }) =>
     '<td role="cell" class="stat-metric"><span class="compact-metric-title">' + label + " · " + unit + '</span>' +
-    metricLine(row, "Gross", gross, digits) + metricLine(row, "Net", net, digits) + '</td>').join("");
+    metricValues(row, { key, gross, net, digits }) + '</td>').join("");
 }
 
 function countCell(count, heading = false) {
@@ -181,7 +189,7 @@ function memberRows(group, index, start, end) {
 }
 
 function scrollMarker(attribute) {
-  return '<tr class="stats-scroll-marker" ' + attribute + ' aria-hidden="true"><td colspan="5"></td></tr>';
+  return '<tr class="stats-scroll-marker" ' + attribute + ' aria-hidden="true"><td colspan="' + (QUANTITIES.length + 2) + '"></td></tr>';
 }
 
 function observeScrollMarkers() {

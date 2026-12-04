@@ -11,6 +11,12 @@ import { renderScrollBlocks } from "./scrollBlocks.js";
 import { icon, setCommandText } from "./panelIcons.js";
 import { renderComponentLabel } from "./componentLabel.js";
 import { inferMassMaterial, STEEL_DENSITY } from "./massQuantities.js";
+import { DENSITY_UNITS, MASS_UNITS, parseEngineeringQuantity, readObjectDimensions, recordQuantity, unitInName } from "./engineeringQuantities.js";
+import { assemblyContributions, QUANTITIES, quantityTotals, toStatisticsObject } from "./statisticsData.js";
+
+const engineeringKey = (name) => normalizeSearchText(name.replace(unitInName, "")).replace(/[^a-z0-9]/g, "");
+const quantityFormats = new Map(QUANTITIES.map(({ key, digits }) =>
+  [key, new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits })]));
 
 // ── State ──
 let apiRef = null;
@@ -542,7 +548,10 @@ async function scanCurrentModels() {
         obj.volume = boltVolume * count;
         obj.weight = obj.volume * STEEL_DENSITY;
         obj.density = STEEL_DENSITY;
-        obj.area = Math.PI * dMeters * lMeters * count;
+        if (!obj.area) {
+          obj.area = Math.PI * dMeters * lMeters * count;
+          obj.areaEstimated = true;
+        }
         obj.boltEstimated = true;
         obj.weightSource = "calculated";
         boltsEstimated++;
@@ -555,7 +564,10 @@ async function scanCurrentModels() {
         obj.volume = boltVolume * count;
         obj.weight = obj.volume * STEEL_DENSITY;
         obj.density = STEEL_DENSITY;
-        obj.area = Math.PI * dMeters * lMeters * count;
+        if (!obj.area) {
+          obj.area = Math.PI * dMeters * lMeters * count;
+          obj.areaEstimated = true;
+        }
         obj.boltEstimated = true;
         obj.weightSource = "calculated";
         boltsEstimated++;
@@ -1188,23 +1200,6 @@ function parseQuantityNumber(value) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-const MASS_UNITS = { kg: 1, g: 0.001, t: 1000, tonne: 1000, lb: 0.45359237, lbs: 0.45359237 };
-const VOLUME_UNITS = { m3: 1, mm3: 1e-9, cm3: 1e-6, ft3: 0.028316846592, in3: 0.000016387064, l: 0.001 };
-const DENSITY_UNITS = { "kg/m3": 1, "g/cm3": 1000, "t/m3": 1000, "lb/ft3": 16.01846337396 };
-
-const unitInName = /\s*[([]([^()\[\]]+)[)\]]$/;
-
-function parseEngineeringQuantity(prop, units) {
-  const value = typeof prop.value === "string" ? prop.value.trim().replace(/(?<=\d)\s+(?=\d{3}(?:\D|$))/g, "") : prop.value;
-  const suffix = typeof value === "string"
-    ? value.match(/^[-+]?(?:\d[\d.,]*|[.,]\d+)(?:e[-+]?\d+)?\s*(.*?)$/i)?.[1]
-    : "";
-  const unit = String(prop.unit || suffix || prop.name?.match(unitInName)?.[1] || "")
-    .toLowerCase().replace(/\s|\^/g, "").replace(/³/g, "3");
-  const factor = unit ? units[unit] : 1;
-  return parseQuantityNumber(value) * factor;
-}
-
 // ── Tekla Bolt & Fastener Property Detector ──
 // Identifies and extracts ALL Tekla Bolt properties from IFC property sets.
 // Covers: BOLT_STANDARD, BOLT_FULL_NAME, BOLT_SHORT_NAME, BOLT_SIZE, BOLT_LENGTH,
@@ -1696,8 +1691,10 @@ function parseObjectProperties(props, modelId) {
 
   // Parse property sets
   const materialIdentifiers = [];
+  const weights = {};
+  const propertySets = props.properties || [];
   const isContainer = /elementassembly/i.test(result.ifcClass);
-  for (const pSet of props.properties || []) {
+  for (const pSet of propertySets) {
     const setName = (pSet.name || "").toLowerCase();
     const properties = pSet.properties || [];
 
@@ -1778,7 +1775,7 @@ function parseObjectProperties(props, modelId) {
       if (!result.sourceApp) result.sourceApp = "GRAITEC";
     }
     // Qto_ standard quantity property sets (IFC standard — used by ALL software)
-    const isQtoPropertySet = setNameNorm.startsWith("qto") || setName.startsWith("qto_");
+    const isQtoPropertySet = setNameNorm.startsWith("qto") || setNameNorm.endsWith("basequantities");
     const isMaterialSet = /material|vatlieu/.test(normalizeSearchText(setNameNorm));
 
     // Tekla detection from assembly properties is done in the main property loop below
@@ -1788,7 +1785,7 @@ function parseObjectProperties(props, modelId) {
       const propValue = prop.value;
       const propType = prop.type;
       const rawPropName = prop.name || "";
-      const propKey = normalizeSearchText(rawPropName.replace(unitInName, "")).replace(/[^a-z0-9]/g, "");
+      const propKey = engineeringKey(rawPropName);
       const sourceName = rawPropName.toLowerCase().replace(/[^a-z]/g, "");
       if (["authoringapplication", "application", "applicationfullname", "originatingsystem", "sourceapplication", "software"].includes(sourceName)) {
         const software = String(propValue || "");
@@ -1875,7 +1872,7 @@ function parseObjectProperties(props, modelId) {
         } else if (asmClass === "code" && !result.assemblyPosCode) {
           result.assemblyPosCode = asmVal;
         } else if (asmClass === "weight") {
-          const asmW = parseEngineeringQuantity(prop, MASS_UNITS);
+          const asmW = parseEngineeringQuantity(prop, MASS_UNITS, "kg", propType === 3);
           if (!isNaN(asmW) && asmW > 0 && asmW > result.assemblyWeight) {
             result.assemblyWeight = asmW;
             result.assemblyWeightSource = "ifc";
@@ -1895,40 +1892,8 @@ function parseObjectProperties(props, modelId) {
         if (!result.group) result.group = String(propValue || "");
       }
 
-      // Volume (PropertyType.VolumeMeasure = 2, value in m³)
-      const normalizedVolume = propName
-        .replace(/[\s_.\-]/g, "")
-        .replace(/[()]/g, "");
-      if (
-        propType === 2 ||
-        propName === "volume" ||
-        propName === "thể tích" ||
-        propName === "grossvolume" ||
-        propName === "netvolume" ||
-        propName === "net volume" ||
-        propName === "gross volume" ||
-        normalizedVolume === "volume" ||
-        normalizedVolume === "grossvolume" ||
-        normalizedVolume === "netvolume" ||
-        normalizedVolume === "totalvolume" ||
-        normalizedVolume.includes("volume") ||
-        // IFC BaseQuantities
-        propName === "nominalvolume" ||
-        propName === "nominal volume" ||
-        normalizedVolume === "nominalvolume"
-      ) {
-        const v = parseEngineeringQuantity(prop, VOLUME_UNITS);
-        if (!isNaN(v)) {
-          if (v > result.volume) result.volume = v;
-          const isNet = normalizedVolume.includes("net") || propName.includes("net");
-          const isGross = normalizedVolume.includes("gross") || normalizedVolume.includes("nominal") || propName.includes("gross") || propName.includes("nominal");
-          if (isNet && v > result.netVolume) result.netVolume = v;
-          if (isGross && v > result.grossVolume) result.grossVolume = v;
-        }
-      }
-
       if (/^(?:density|massdensity|materialdensity|khoiluongrieng)$/.test(propKey)) {
-        const density = parseEngineeringQuantity(prop, DENSITY_UNITS);
+        const density = parseEngineeringQuantity(prop, DENSITY_UNITS, "kg/m3");
         if (density > 0 && !result.density) {
           result.density = density;
           result.densitySource = "ifc";
@@ -1943,117 +1908,12 @@ function parseObjectProperties(props, modelId) {
       if (
         (!isAggregateMass || isContainer) &&
         !/density|perunit|permeter|permetre|perlength|^unitweight|^unitmass|linearweight|linearmass/.test(propKey) &&
-        (propType === 3 || isMass)
+        isMass
       ) {
-        const w = parseEngineeringQuantity(prop, MASS_UNITS);
-        if (!isNaN(w) && w > 0) {
-          if (w > result.weight) {
-            result.weight = w;
-            result.weightSource = "ifc";
-          }
-          const isNet = propKey.includes("net") || propName.includes("net");
-          const isGross = propKey.includes("gross") || propKey.includes("nominal") || propName.includes("gross") || propName.includes("nominal");
-          if (isNet && w > result.netWeight) result.netWeight = w;
-          if (isGross && w > result.grossWeight) result.grossWeight = w;
-        }
-      }
-
-      // Surface Area (m²) — only match actual surface area properties,
-      // NOT cross-section area, reinforcement area, etc.
-      const normalizedArea = propName.replace(/[\s_.\-]/g, "").replace(/[()]/g, "");
-      const isCrossSectionArea = normalizedArea.includes("crosssection") ||
-        normalizedArea.includes("reinforcement") ||
-        normalizedArea.includes("rebar");
-      if (
-        !isCrossSectionArea && (
-          propName === "area" ||
-          propName === "diện tích" ||
-          propName === "diện tích bề mặt" ||
-          propName === "surfacearea" ||
-          propName === "surface area" ||
-          propName === "netsurfacearea" ||
-          propName === "net surface area" ||
-          propName === "grosssurfacearea" ||
-          propName === "gross surface area" ||
-          propName === "totalsurfacearea" ||
-          propName === "total surface area" ||
-          propName === "outersurfacearea" ||
-          propName === "outer surface area" ||
-          propName === "netarea" ||
-          propName === "grossarea" ||
-          propName === "totalarea" ||
-          normalizedArea === "area" ||
-          normalizedArea === "surfacearea" ||
-          normalizedArea === "netsurfacearea" ||
-          normalizedArea === "grosssurfacearea" ||
-          normalizedArea === "totalsurfacearea" ||
-          normalizedArea === "outersurfacearea" ||
-          normalizedArea === "netarea" ||
-          normalizedArea === "grossarea" ||
-          normalizedArea === "totalarea" ||
-          // IFC BaseQuantities for various element types
-          normalizedArea === "nominalarea" ||
-          normalizedArea === "nominalsurfacearea" ||
-          normalizedArea === "footprintarea" ||
-          normalizedArea === "projectedarea" ||
-          normalizedArea === "lateralarea" ||
-          normalizedArea === "lateralsurfacearea" ||
-          // Specific element area quantities
-          normalizedArea === "netsidearea" ||
-          normalizedArea === "grosssidearea" ||
-          normalizedArea === "netfloorarea" ||
-          normalizedArea === "grossfloorarea" ||
-          normalizedArea === "netceilingarea" ||
-          normalizedArea === "grossceilingarea"
-        )
-      ) {
-        const a = parseQuantityNumber(propValue);
-        if (!isNaN(a)) {
-          if (a > result.area) result.area = a;
-          // Track net area separately (property names containing "net")
-          const isNetArea = normalizedArea.startsWith("net") ||
-            propName.startsWith("net") ||
-            propName === "net surface area" ||
-            propName === "net area";
-          const isGrossArea = normalizedArea.startsWith("gross") ||
-            propName.startsWith("gross") ||
-            propName === "gross surface area" ||
-            propName === "gross area";
-          if (isNetArea && a > result.netArea) {
-            result.netArea = a;
-          }
-          if (isGrossArea && a > result.grossArea) {
-            result.grossArea = a;
-          }
-        }
-      }
-
-      // Length (m)
-      const normalizedLength = propName
-        .replace(/[\s_.\-]/g, "")
-        .replace(/[()]/g, "");
-      if (
-        propType === 0 ||
-        propName === "length" ||
-        propName === "chiều dài" ||
-        propName === "span" ||
-        propName === "overalllength" ||
-        propName === "netlength" ||
-        propName === "totallength" ||
-        propName === "height" ||
-        propName === "chiều cao" ||
-        normalizedLength.includes("length") ||
-        // IFC BaseQuantities
-        normalizedLength === "nominallength" ||
-        normalizedLength === "nominalheight" ||
-        normalizedLength === "nominalwidth" ||
-        normalizedLength === "overallheight" ||
-        normalizedLength === "overallwidth" ||
-        normalizedLength === "depth" ||
-        normalizedLength === "nominaldepth"
-      ) {
-        const l = parseQuantityNumber(propValue);
-        if (!isNaN(l) && l > result.length) result.length = l;
+        const value = parseEngineeringQuantity(prop, MASS_UNITS, "kg", propType === 3);
+        const key = propKey.includes("net") ? "netWeight" :
+          /gross|nominal/.test(propKey) ? "grossWeight" : "weight";
+        recordQuantity(weights, key, value, 2 * Number(isQtoPropertySet) + Number(propType === 3));
       }
 
       // Profile
@@ -2221,45 +2081,6 @@ function parseObjectProperties(props, modelId) {
         result.classificationName = String(propValue || "");
       }
 
-      // ── Qto_ standard quantity extraction (IFC standard — any software) ──
-      if (isQtoPropertySet) {
-        // Volume from Qto_ sets (e.g., Qto_BeamBaseQuantities/NetVolume)
-        if (propNameNorm === "netvolume" || propNameNorm === "grossvolume" || propNameNorm === "volume") {
-          const v = parseEngineeringQuantity(prop, VOLUME_UNITS);
-          if (!isNaN(v)) {
-            if (v > result.volume) result.volume = v;
-            if (propNameNorm === "netvolume" && v > result.netVolume) result.netVolume = v;
-            if (propNameNorm === "grossvolume" && v > result.grossVolume) result.grossVolume = v;
-          }
-        }
-        // Area from Qto_ sets
-        if (propNameNorm === "netsurfacearea" || propNameNorm === "grosssurfacearea" ||
-            propNameNorm === "netarea" || propNameNorm === "grossarea" ||
-            propNameNorm === "area" || propNameNorm === "outersurfacearea" ||
-            propNameNorm === "netsidearea" || propNameNorm === "grosssidearea" ||
-            propNameNorm === "netfloorarea" || propNameNorm === "grossfloorarea") {
-          const a = parseQuantityNumber(propValue);
-          if (!isNaN(a)) {
-            if (a > result.area) result.area = a;
-            // Track net/gross area separately from Qto_ sets
-            if (propNameNorm.startsWith("net") && a > result.netArea) {
-              result.netArea = a;
-            }
-            if (propNameNorm.startsWith("gross") && a > result.grossArea) {
-              result.grossArea = a;
-            }
-          }
-        }
-        // Length from Qto_ sets
-        if (propNameNorm === "length" || propNameNorm === "netlength" ||
-            propNameNorm === "grosslength" || propNameNorm === "height" ||
-            propNameNorm === "width" || propNameNorm === "depth" ||
-            propNameNorm === "perimeter") {
-          const l = parseQuantityNumber(propValue);
-          if (!isNaN(l) && l > result.length) result.length = l;
-        }
-      }
-
       // ── Pset_*Common property extraction (IFC standard — any software) ──
       // These standard property sets contain common properties for each element type
       if (setNameNorm.startsWith("pset") && setNameNorm.endsWith("common")) {
@@ -2367,53 +2188,24 @@ function parseObjectProperties(props, modelId) {
   // Fallback name
   if (!result.name) result.name = `Object #${props.id}`;
 
-  // Calculate weight from volume if not provided
-  {
-    // Fallbacks for volume
-    if (result.volume === 0) {
-      result.volume = Math.max(result.netVolume, result.grossVolume);
+  Object.assign(result, readObjectDimensions(propertySets, result.ifcClass, result.sourceApp, engineeringKey));
+  result.netWeight = weights.netWeight?.value || 0;
+  result.grossWeight = weights.grossWeight?.value || 0;
+  result.weight = result.netWeight || weights.weight?.value || result.grossWeight ||
+    (isContainer ? result.assemblyWeight : 0);
+  const massMaterial = inferMassMaterial(result, materialIdentifiers);
+  result.massMaterial = massMaterial.label;
+  if (result.weight > 0) {
+    result.weightSource = "ifc";
+  } else if (result.volume > 0) {
+    if (!result.density) {
+      result.density = massMaterial.density;
+      result.densitySource = "default";
     }
-    if (result.netVolume === 0 && result.volume > 0) result.netVolume = result.volume;
-    if (result.grossVolume === 0 && result.volume > 0) result.grossVolume = result.volume;
-    if (result.netVolume > 0 && result.grossVolume === 0) result.grossVolume = result.netVolume;
-    if (result.grossVolume > 0 && result.netVolume === 0) result.netVolume = result.grossVolume;
-
-    // Fallbacks for weight
-    if (result.weight === 0) {
-      result.weight = Math.max(result.netWeight, result.grossWeight);
-    }
-    if (result.netWeight === 0 && result.weight > 0) result.netWeight = result.weight;
-    if (result.grossWeight === 0 && result.weight > 0) result.grossWeight = result.weight;
-    if (result.netWeight > 0 && result.grossWeight === 0) result.grossWeight = result.netWeight;
-    if (result.grossWeight > 0 && result.netWeight === 0) result.netWeight = result.grossWeight;
-
-    // Fallbacks for area
-    if (result.area === 0) {
-      result.area = Math.max(result.netArea, result.grossArea);
-    }
-    if (result.netArea === 0 && result.area > 0) result.netArea = result.area;
-    if (result.grossArea === 0 && result.area > 0) result.grossArea = result.area;
-    if (result.netArea > 0 && result.grossArea === 0) result.grossArea = result.netArea;
-    if (result.grossArea > 0 && result.netArea === 0) result.netArea = result.grossArea;
-
-    const massMaterial = inferMassMaterial(result, materialIdentifiers);
-    result.massMaterial = massMaterial.label;
-    const hasAssemblyMass = isContainer && result.assemblyWeight > 0;
-    if (!result.weight && !hasAssemblyMass && result.volume > 0) {
-      if (!result.density) {
-        result.density = massMaterial.density;
-        result.densitySource = "default";
-      }
-      result.netWeight = result.netVolume * result.density;
-      result.grossWeight = result.grossVolume * result.density;
-      result.weight = Math.max(result.netWeight, result.grossWeight);
-      result.weightSource = "calculated";
-    }
-
-    // If weight came from IFC but no weightSource set yet, mark it
-    if (result.weight > 0 && !result.weightSource) {
-      result.weightSource = "ifc";
-    }
+    result.netWeight = result.netVolume * result.density;
+    result.grossWeight = result.grossVolume * result.density;
+    result.weight = result.volume * result.density;
+    result.weightSource = "calculated";
   }
 
   return result;
@@ -3431,14 +3223,6 @@ function buildModelMap() {
 
 function updateSummary() {
   updateIsolationControls();
-  // Format functions — same as steelStatistics.js
-  const fmtVol = (v) => v.toFixed(6) + " m³";
-  const fmtArea = (a) => a.toFixed(4) + " m²";
-  const fmtWeight = (w) => w >= 1000 ? (w / 1000).toFixed(2) + " tấn" : w.toFixed(2) + " kg";
-
-  // Helper to build a stat badge HTML
-  const statBadge = (label, gVal, nVal) =>
-    `<span class="sbadge"><b>${label}</b> <span class="sbadge-g">G:${gVal}</span> <span class="sbadge-n">N:${nVal}</span></span>`;
 
   // Display total objects count (simple)
   document.getElementById("total-objects-count").textContent =
@@ -3452,24 +3236,12 @@ function updateSummary() {
   const statsRow = document.getElementById("summary-stats-row");
 
   if (selectedIds.size > 0) {
-    let totalGrossVolume = 0, totalNetVolume = 0;
-    let totalGrossWeight = 0, totalNetWeight = 0;
-    let totalGrossArea = 0, totalNetArea = 0;
-    for (const obj of getSelectedObjects()) {
-      if (!obj.isAssemblyAggregate) {
-        totalGrossVolume += obj.grossVolume || obj.volume || 0;
-        totalNetVolume += obj.netVolume || obj.volume || 0;
-        totalGrossWeight += obj.grossWeight || obj.weight || 0;
-        totalNetWeight += obj.netWeight || obj.weight || 0;
-        totalGrossArea += obj.grossArea || obj.area || 0;
-        totalNetArea += obj.netArea || 0;
-      }
-    }
-
-    const statsHtml =
-      statBadge("V", fmtVol(totalGrossVolume), fmtVol(totalNetVolume)) +
-      statBadge("W", fmtWeight(totalGrossWeight), fmtWeight(totalNetWeight)) +
-      statBadge("A", fmtArea(totalGrossArea), fmtArea(totalNetArea));
+    const rows = getSelectedObjects().map(toStatisticsObject);
+    const totals = quantityTotals(rows, assemblyContributions(rows, getAssemblyChildren));
+    const statsHtml = QUANTITIES.map(({ key, label, unit }) => {
+      const value = totals[key] > 0 ? quantityFormats.get(key).format(totals[key]) + " " + unit : "—";
+      return `<span class="sbadge"><b>${label}</b> ${value}</span>`;
+    }).join("");
 
     if (selStatsEl) {
       selStatsEl.innerHTML = statsHtml;

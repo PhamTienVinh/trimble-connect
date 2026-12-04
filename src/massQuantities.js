@@ -23,13 +23,15 @@ export function inferMassMaterial(obj, materials) {
 
 export function objectMass(obj) {
   const aggregate = obj.isAssemblyContainer || obj.isAssemblyAggregate;
-  const fallback = obj.weight || (aggregate && obj.assemblyWeightSource === "ifc" ? obj.assemblyWeight : 0) || 0;
-  return { grossWeight: obj.grossWeight || fallback, netWeight: obj.netWeight || fallback };
+  const grossWeight = obj.grossWeight || 0;
+  const netWeight = obj.netWeight || 0;
+  const weight = netWeight || obj.weight || grossWeight ||
+    (aggregate && obj.assemblyWeightSource === "ifc" ? obj.assemblyWeight : 0) || 0;
+  return { grossWeight, netWeight, weight };
 }
 
 export function massSourceLabel(obj) {
-  const { grossWeight, netWeight } = objectMass(obj);
-  if (!(grossWeight > 0 || netWeight > 0)) return "Chưa có dữ liệu";
+  if (!objectMass(obj).weight) return "Chưa có dữ liệu";
   if (obj.boltEstimated) return "Ước tính từ kích thước bu lông";
   if (obj.weightSource === "calculated") {
     if (obj.densitySource === "ifc") return "Ước tính theo khối lượng riêng trong mô hình";
