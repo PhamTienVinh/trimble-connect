@@ -107,8 +107,8 @@ test("Excel preserves the filtered scope and distinct records sharing a runtime 
 
 test("Excel keeps Assembly and component mass on detail rows and avoids duplicate totals", () => {
   const header = { id: 1, modelId: "tekla", name: "Cụm dầm", isAssemblyContainer: true, assemblyWeight: 981.25, assemblyWeightSource: "ifc" };
-  const steel = { id: 2, modelId: "tekla", name: "THÉP I", weight: 981.25, weightSource: "calculated", density: 7850 };
-  const concrete = { id: 3, modelId: "revit", name: "Vách bê tông", grossWeight: 4700, netWeight: 3525, weightSource: "ifc" };
+  const steel = { id: 2, modelId: "tekla", name: "THÉP I", weight: 981.25, weightSource: "calculated", density: 7850, massMaterial: "Thép" };
+  const concrete = { id: 3, modelId: "revit", name: "Vách bê tông", grossWeight: 4700, netWeight: 3525, weightSource: "ifc", massMaterial: "Bê tông" };
   const missing = { id: 4, modelId: "tekla", name: "Chưa có khối lượng" };
   const getContainer = (row) => row.id === 2 || row.id === 4 ? header : null;
   const writeFile = XLSX.writeFile;
@@ -131,6 +131,8 @@ test("Excel keeps Assembly and component mass on detail rows and avoids duplicat
     assert.deepEqual(byId(2).slice(15, 17), [981.25, 981.25]);
     assert.deepEqual(byId(3).slice(15, 17), [4700, 3525]);
     assert.equal(byId(2)[39], 7850);
+    assert.equal(byId(2)[40], "Thép");
+    assert.equal(byId(3)[40], "Bê tông");
     assert.match(byId(2)[38], /Ước tính/);
     assert.equal(byId(4)[15], "");
     assert.equal(byId(4)[38], "Chưa có dữ liệu");

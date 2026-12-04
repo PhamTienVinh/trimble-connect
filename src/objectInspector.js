@@ -77,7 +77,7 @@ function renderMass(obj) {
   const section = document.createElement("section");
   section.className = "inspector-mass";
   const heading = document.createElement("h3");
-  heading.textContent = "Khối lượng";
+  heading.textContent = obj.massMaterial ? "Khối lượng " + obj.massMaterial.toLocaleLowerCase("vi") : "Khối lượng";
   const source = document.createElement("p");
   const density = obj.weightSource === "calculated" && obj.density > 0
     ? " · " + massNumber.format(obj.density) + " kg/m³" : "";

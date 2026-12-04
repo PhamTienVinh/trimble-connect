@@ -10,7 +10,7 @@ import { buildFieldCatalog, filterObjects, mergePropertySets, normalizeSearchTex
 import { renderScrollBlocks } from "./scrollBlocks.js";
 import { icon, setCommandText } from "./panelIcons.js";
 import { renderComponentLabel } from "./componentLabel.js";
-import { inferMaterialDensity, STEEL_DENSITY } from "./massQuantities.js";
+import { inferMassMaterial, STEEL_DENSITY } from "./massQuantities.js";
 
 // ── State ──
 let apiRef = null;
@@ -1695,8 +1695,9 @@ function parseObjectProperties(props, modelId) {
   }
 
   // Parse property sets
-  const propertySets = props.properties || [];
-  for (const pSet of propertySets) {
+  const materialIdentifiers = [];
+  const isContainer = /elementassembly/i.test(result.ifcClass);
+  for (const pSet of props.properties || []) {
     const setName = (pSet.name || "").toLowerCase();
     const properties = pSet.properties || [];
 
@@ -1778,6 +1779,7 @@ function parseObjectProperties(props, modelId) {
     }
     // Qto_ standard quantity property sets (IFC standard — used by ALL software)
     const isQtoPropertySet = setNameNorm.startsWith("qto") || setName.startsWith("qto_");
+    const isMaterialSet = /material|vatlieu/.test(normalizeSearchText(setNameNorm));
 
     // Tekla detection from assembly properties is done in the main property loop below
 
@@ -1786,7 +1788,7 @@ function parseObjectProperties(props, modelId) {
       const propValue = prop.value;
       const propType = prop.type;
       const rawPropName = prop.name || "";
-
+      const propKey = normalizeSearchText(rawPropName.replace(unitInName, "")).replace(/[^a-z0-9]/g, "");
       const sourceName = rawPropName.toLowerCase().replace(/[^a-z]/g, "");
       if (["authoringapplication", "application", "applicationfullname", "originatingsystem", "sourceapplication", "software"].includes(sourceName)) {
         const software = String(propValue || "");
@@ -1838,21 +1840,14 @@ function parseObjectProperties(props, modelId) {
         }
       }
 
-      // ── IFC Material Properties (e.g. Ifc Material, Material, Materials, Pset_MaterialCommon) ──
-      const isIfcMaterialPSet = setNameNorm.includes("material") || setName.toLowerCase().includes("material");
-      if (isIfcMaterialPSet) {
-        if (
-          propName === "material" ||
-          propName === "material name" ||
-          propName === "materials" ||
-          propName === "name" ||
-          propName === "standard" ||
-          propName === "grade"
-        ) {
-          const matVal = String(propValue || "").trim();
-          if (matVal && !result.material) {
-            result.material = matVal;
-          }
+      // Keep every material candidate for classification. The first can be a profile code.
+      const isMaterialField = /^(?:(?:structural|base)?material(?:s|name|type|grade)?|(?:ten)?vatlieu)$/.test(propKey)
+        || (isMaterialSet && /^(?:name|type|standard|grade|ten)$/.test(propKey));
+      if (isMaterialField) {
+        const material = String(propValue ?? "").trim();
+        if (material) {
+          materialIdentifiers.push(material);
+          result.material ||= material;
         }
       }
 
@@ -1900,17 +1895,6 @@ function parseObjectProperties(props, modelId) {
         if (!result.group) result.group = String(propValue || "");
       }
 
-      // Material
-      if (
-        propName === "material" ||
-        propName === "vật liệu" ||
-        propName === "materials" ||
-        propName === "materialname" ||
-        sourceName === "structuralmaterial"
-      ) {
-        if (!result.material) result.material = String(propValue || "");
-      }
-
       // Volume (PropertyType.VolumeMeasure = 2, value in m³)
       const normalizedVolume = propName
         .replace(/[\s_.\-]/g, "")
@@ -1943,8 +1927,7 @@ function parseObjectProperties(props, modelId) {
         }
       }
 
-      const normalizedWeight = normalizeSearchText(rawPropName.replace(unitInName, "")).replace(/[^a-z0-9]/g, "");
-      if (/^(?:density|massdensity|materialdensity|khoiluongrieng)$/.test(normalizedWeight)) {
+      if (/^(?:density|massdensity|materialdensity|khoiluongrieng)$/.test(propKey)) {
         const density = parseEngineeringQuantity(prop, DENSITY_UNITS);
         if (density > 0 && !result.density) {
           result.density = density;
@@ -1953,14 +1936,13 @@ function parseObjectProperties(props, modelId) {
       }
 
       // Assembly/cast-unit quantities describe the aggregate, even when exported on each member.
-      const isAggregateMass = /assembly|castunit|^asmweight/.test(normalizedWeight) ||
-        /(?:assembly|castunit)$/.test(setNameNorm) && !/part|component/.test(normalizedWeight);
-      const isContainer = /elementassembly/i.test(result.ifcClass);
+      const isAggregateMass = /assembly|castunit|^asmweight/.test(propKey) ||
+        /(?:assembly|castunit)$/.test(setNameNorm) && !/part|component/.test(propKey);
       const isMass = /^(?:(?:net|gross|nominal|total|object|part|component)*(?:weight|mass|khoiluong|trongluong)(?:net|gross)?|(?:assembly|castunit|asm).*(?:weight|mass).*)$/
-        .test(normalizedWeight);
+        .test(propKey);
       if (
         (!isAggregateMass || isContainer) &&
-        !/density|perunit|permeter|permetre|perlength|^unitweight|^unitmass|linearweight|linearmass/.test(normalizedWeight) &&
+        !/density|perunit|permeter|permetre|perlength|^unitweight|^unitmass|linearweight|linearmass/.test(propKey) &&
         (propType === 3 || isMass)
       ) {
         const w = parseEngineeringQuantity(prop, MASS_UNITS);
@@ -1969,8 +1951,8 @@ function parseObjectProperties(props, modelId) {
             result.weight = w;
             result.weightSource = "ifc";
           }
-          const isNet = normalizedWeight.includes("net") || propName.includes("net");
-          const isGross = normalizedWeight.includes("gross") || normalizedWeight.includes("nominal") || propName.includes("gross") || propName.includes("nominal");
+          const isNet = propKey.includes("net") || propName.includes("net");
+          const isGross = propKey.includes("gross") || propKey.includes("nominal") || propName.includes("gross") || propName.includes("nominal");
           if (isNet && w > result.netWeight) result.netWeight = w;
           if (isGross && w > result.grossWeight) result.grossWeight = w;
         }
@@ -2414,17 +2396,18 @@ function parseObjectProperties(props, modelId) {
     if (result.netArea > 0 && result.grossArea === 0) result.grossArea = result.netArea;
     if (result.grossArea > 0 && result.netArea === 0) result.netArea = result.grossArea;
 
-    if (!result.weight && result.volume > 0 && !/elementassembly/i.test(result.ifcClass)) {
+    const massMaterial = inferMassMaterial(result, materialIdentifiers);
+    result.massMaterial = massMaterial.label;
+    const hasAssemblyMass = isContainer && result.assemblyWeight > 0;
+    if (!result.weight && !hasAssemblyMass && result.volume > 0) {
       if (!result.density) {
-        result.density = inferMaterialDensity(result);
-        if (result.density) result.densitySource = "default";
+        result.density = massMaterial.density;
+        result.densitySource = "default";
       }
-      if (result.density) {
-        result.netWeight = result.netVolume * result.density;
-        result.grossWeight = result.grossVolume * result.density;
-        result.weight = Math.max(result.netWeight, result.grossWeight);
-        result.weightSource = "calculated";
-      }
+      result.netWeight = result.netVolume * result.density;
+      result.grossWeight = result.grossVolume * result.density;
+      result.weight = Math.max(result.netWeight, result.grossWeight);
+      result.weightSource = "calculated";
     }
 
     // If weight came from IFC but no weightSource set yet, mark it

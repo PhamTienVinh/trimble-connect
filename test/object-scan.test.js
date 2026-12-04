@@ -113,6 +113,7 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(wallRecord.netWeight, 3525);
     assert.equal(wallRecord.grossWeight, 4700);
     assert.equal(wallRecord.densitySource, "ifc");
+    assert.equal(wallRecord.massMaterial, "Bê tông");
 
     document.getElementById("search-input").value = "Wall 7";
     document.getElementById("select-filter-results").dispatchEvent(new Event("click"));
@@ -135,10 +136,24 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
       product: { name },
       properties: [{ name: "Qto_BeamBaseQuantities", properties: [{ name: "NetVolume", value: volume }] }],
     });
-    setVolume(1, "THÉP I:BF11-400X372X6X14:6270477", "0,125 m³");
+    setVolume(1, "THÉP I:BF11-400X372X6X14:6290211", "0,060268 m³");
+    revitCatalog.objects[1].properties.push({
+      name: "Ifc Material", properties: [{ name: "Name", value: "BF11-400X372X6X14" }],
+    });
     setVolume(2, "Dầm bê tông cốt thép", "1000000000 mm³");
     setVolume(3, "Cấu kiện chưa rõ vật liệu", 1);
     setVolume(4, "Bê tông nhẹ", 1);
+    setVolume(5, "Vách tầng 1", 2);
+    revitCatalog.objects[5].properties.push(
+      { name: "Ifc Material", properties: [{ name: "Name", value: "Vách 250" }] },
+      { name: "Dimensions", properties: [{ name: "Structural Material", value: "Cast-in-Place Concrete" }] },
+    );
+    setVolume(6, "Reinforcing Bar for Concrete", 0.01);
+    revitCatalog.objects[6].class = "IfcReinforcingBar";
+    setVolume(7, "Cột BÊ-TÔNG", 1.25);
+    revitCatalog.objects[7].properties.push({
+      name: "Ifc Material", properties: [{ name: "Name", value: "COL250X250" }],
+    });
     const systemIcon = { id: 42 };
     const icons = new Map([[42, systemIcon]]);
     viewer.getObjects = async () => catalogs;
@@ -168,12 +183,22 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     document.getElementById("search-input").value = "";
     await explorer.scanObjects();
     const mass = (id) => explorer.getAllObjects().find((obj) => obj.modelId === "revit" && obj.id === id);
-    assert.equal(mass(2).netWeight, 981.25);
+    assert.equal(mass(2).material, "BF11-400X372X6X14");
+    assert.equal(mass(2).massMaterial, "Thép");
+    assert.ok(Math.abs(mass(2).netWeight - 473.1038) < 1e-8);
     assert.equal(mass(2).weightSource, "calculated");
+    assert.equal(mass(3).massMaterial, "Bê tông cốt thép");
     assert.equal(mass(3).netWeight, 2500);
     assert.equal(mass(3).densitySource, "default");
-    assert.equal(mass(4).netWeight, 0);
-    assert.equal(mass(5).netWeight, 0);
+    assert.equal(mass(4).netWeight, 7850);
+    assert.equal(mass(5).netWeight, 2400);
+    assert.equal(mass(6).material, "Vách 250");
+    assert.equal(mass(6).massMaterial, "Bê tông");
+    assert.equal(mass(6).netWeight, 4800);
+    assert.equal(mass(7).massMaterial, "Thép");
+    assert.equal(mass(7).netWeight, 78.5);
+    assert.equal(mass(8).netWeight, 3000);
+    assert.equal(mass(9).netWeight, 0);
     assert.equal(explorer.getAllObjects().length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/data-uid=/g).length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/class="tree-group tree-group-leaf"/g).length, 2,

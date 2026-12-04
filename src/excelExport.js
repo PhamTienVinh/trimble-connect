@@ -127,7 +127,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       "Bolt Count", "Nut Type", "Nut Count", "Washer Type", "Washer Count",
       "Model", "Runtime ID", "Phần mềm nguồn", "Trạng thái thuộc tính", "Part Pos",
       "Revit Category", "Revit Family", "Revit Type", "Tầng", "Workset", "Phase", "Revit Assembly Code", "Nguồn khối lượng",
-      "Khối lượng riêng dùng để tính (kg/m³)",
+      "Khối lượng riêng dùng để tính (kg/m³)", "Nhóm khối lượng",
     ],
   ];
 
@@ -182,6 +182,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       obj.revitCategory, obj.revitFamily, obj.revitType, obj.level, obj.revitWorkset, obj.revitPhase || obj.phase,
       obj.classification, massSourceLabel(obj),
       obj.weightSource === "calculated" && obj.density > 0 ? obj.density : "",
+      obj.massMaterial || "",
     ]);
   }
 
@@ -199,7 +200,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
     { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 10 },
     { wch: 25 }, { wch: 14 }, { wch: 20 }, { wch: 23 }, { wch: 16 },
-    { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 56 }, { wch: 38 },
+    { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 56 }, { wch: 38 }, { wch: 20 },
   ];
   const colCount = detailHeader[3].length - 1;
   const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: colCount } }];

@@ -2,17 +2,23 @@ import { normalizeSearchText } from "./objectCatalog.js";
 
 export const STEEL_DENSITY = 7850;
 
-export function inferMaterialDensity(obj) {
-  const material = normalizeSearchText(obj.material ?? "").replace(/[()[\]<>]/g, "").trim();
-  const identification = material && !/^(?:by category|default|metal|unknown|chua xac dinh|[-—])$/.test(material)
-    ? material : normalizeSearchText([obj.productName, obj.name, obj.revitFamilyAndType, obj.revitType, obj.profile].filter(Boolean).join(" "));
-  const steel = /\b(?:steel|stainless|thep|a36|a572|a992|ss400|s(?:235|275|355|450)[a-z0-9]*|q(?:235|345|355)[a-z0-9]*)\b/
-    .test(identification.replace(/\bcot thep\b/g, ""));
-  const concrete = /\b(?:concrete|be tong|btxm)\b|\bbtct\b|\bc\d{2}\s*[/]\s*\d{2}\b/.test(identification);
-  if (steel === concrete) return 0;
-  if (steel) return STEEL_DENSITY;
-  if (/\b(?:light\s*weight|heavy\s*weight|aerated|cellular|nhe|sieu nhe|khi chung ap|aac|foam|foamed|eps|nang)\b/.test(identification)) return 0;
-  return /\b(?:reinforced|prestressed|btct|cot thep|du ung luc)\b/.test(identification) ? 2500 : 2400;
+const steel = { label: "Thép", density: STEEL_DENSITY };
+const concrete = { label: "Bê tông", density: 2400 };
+const reinforcedConcrete = { label: "Bê tông cốt thép", density: 2500 };
+
+export function inferMassMaterial(obj, materials) {
+  // These steel components can refer to concrete in their names.
+  if (/^ifc(?:reinforcingbar|reinforcingmesh|tendon(?:anchor)?|mechanicalfastener|fastener|bolt(?:group)?)(?:type)?$/i.test(obj.ifcClass)) return steel;
+
+  const identification = normalizeSearchText([
+    ...materials, obj.productName, obj.name, obj.productObjectType, obj.ifcType, obj.profile,
+    obj.revitFamily, obj.revitFamilyAndType, obj.revitType,
+  ].filter(Boolean).join("|")
+    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2"))
+    .replace(/[\s_.-]+/g, " ");
+  if (!/\b(?:concrete|be ?tong|btxm|btct)\b|\bc\d{2}\s*[/]\s*\d{2}\b/.test(identification)) return steel;
+  if (/\b(?:reinforced|prestressed|btct|cot thep|du ung luc)\b/.test(identification)) return reinforcedConcrete;
+  return concrete;
 }
 
 export function objectMass(obj) {
@@ -26,9 +32,9 @@ export function massSourceLabel(obj) {
   if (!(grossWeight > 0 || netWeight > 0)) return "Chưa có dữ liệu";
   if (obj.boltEstimated) return "Ước tính từ kích thước bu lông";
   if (obj.weightSource === "calculated") {
-    return obj.densitySource === "ifc"
-      ? "Ước tính từ thể tích và khối lượng riêng trong mô hình"
-      : "Ước tính từ thể tích và khối lượng riêng mặc định";
+    if (obj.densitySource === "ifc") return "Ước tính theo khối lượng riêng trong mô hình";
+    if (obj.massMaterial === concrete.label) return "Ước tính theo khối lượng riêng của bê tông thường";
+    return "Ước tính theo khối lượng riêng mặc định";
   }
   return "Từ mô hình";
 }
