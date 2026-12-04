@@ -474,6 +474,12 @@ select {
 .inspector-fields :is(dt,dd) { padding: 6px 4px; border-bottom: 1px solid var(--soft-line); min-width: 0; overflow-wrap: anywhere; }
 .inspector-fields dt { color: var(--muted); }
 .inspector-fields dd { white-space: pre-wrap; }
+.inspector-mass { margin: 6px 9px; padding: 7px 9px; border: 1px solid #a4cdbe; border-radius: 8px; background: #edf7f2; color: #164a3e; }
+.inspector-mass h3 { margin: 0; font-size: 13px; }
+.inspector-mass-values { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.inspector-mass dt { font-size: 11px; }
+.inspector-mass dd { margin: 0; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.inspector-mass p { margin: 3px 0 0; font-size: 11px; }
 .inspector-raw { margin-top: 7px; }
 .inspector-raw summary { padding: 5px 4px; border-radius: 5px; color: var(--accent); font-size: 12px; font-weight: 600; }
 .inspector-raw summary:hover { background: var(--accent-soft); }

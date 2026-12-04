@@ -6,9 +6,11 @@ import {
 } from "./objectExplorer.js";
 import { FILTER_GROUPS, normalizeSearchText, objectKey, propertyEntries, readField } from "./objectCatalog.js";
 import { QUANTITIES } from "./statisticsData.js";
+import { massSourceLabel, objectMass } from "./massQuantities.js";
 import { icon } from "./panelIcons.js";
 
 const integer = new Intl.NumberFormat("vi-VN");
+const massNumber = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 6 });
 const summaryFields = [
   ["partPos", "Mã cấu kiện"], ["assemblyPos", "Mã cụm"], ["assemblyPosCode", "Mã vị trí cụm"],
   ["profile", "Tiết diện"], ["material", "Vật liệu"], ["level", "Tầng"],
@@ -70,6 +72,34 @@ function renderFields(rows) {
   return list;
 }
 
+function renderMass(obj) {
+  const { grossWeight, netWeight } = objectMass(obj);
+  const section = document.createElement("section");
+  section.className = "inspector-mass";
+  const heading = document.createElement("h3");
+  heading.textContent = "Khối lượng";
+  const source = document.createElement("p");
+  const density = obj.weightSource === "calculated" && obj.density > 0
+    ? " · " + massNumber.format(obj.density) + " kg/m³" : "";
+  source.textContent = massSourceLabel(obj) + density;
+  const values = document.createElement("dl");
+  values.className = "inspector-mass-values";
+  for (const [label, mass] of [["Gross", grossWeight], ["Net", netWeight]]) {
+    if (!(mass > 0)) continue;
+    const pair = document.createElement("div");
+    const key = document.createElement("dt");
+    const value = document.createElement("dd");
+    key.textContent = label;
+    value.textContent = massNumber.format(mass) + " kg";
+    pair.append(key, value);
+    values.append(pair);
+  }
+  section.append(heading);
+  if (values.childElementCount) section.append(values);
+  section.append(source);
+  return section;
+}
+
 export function initObjectInspector(viewer) {
   const dock = document.getElementById("inspector-dock");
   const wide = matchMedia("(min-width: 700px)");
@@ -85,6 +115,7 @@ export function initObjectInspector(viewer) {
       <p class="inspector-identity"></p>
       <p class="inspector-notice" hidden></p>
     </header>
+    <div class="inspector-measurement"></div>
     <div class="inspector-actions">
       <button type="button" class="btn-subtle" data-inspector-zoom>${icon("target")} Đến cấu kiện</button>
       <button type="button" class="btn-subtle" data-inspector-copy>${icon("copy")} Sao chép mã</button>
@@ -93,6 +124,7 @@ export function initObjectInspector(viewer) {
     <div class="inspector-body"></div>`;
   const by = (selector) => panel.querySelector(selector);
   const body = by(".inspector-body");
+  const measurement = by(".inspector-measurement");
   const status = by(".inspector-status");
   let currentKey;
   let selected = [];
@@ -177,13 +209,14 @@ export function initObjectInspector(viewer) {
   function renderObject(obj) {
     by("#inspector-title").textContent = displayName(obj);
     by(".inspector-identity").textContent = [obj.modelName, obj.sourceApp, obj.ifcClass].filter(Boolean).join(" · ");
-    const quantities = QUANTITIES.flatMap(({ label, unit, gross, net, digits }) => {
+    const quantities = QUANTITIES.filter(({ unit }) => unit !== "kg").flatMap(({ label, unit, gross, net, digits }) => {
       const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits });
       return [["Gross", gross], ["Net", net]].flatMap(([basis, key]) => {
         const [value] = readField(obj, key);
         return typeof value === "number" && Number.isFinite(value) ? [[label + " " + basis, number.format(value) + " " + unit]] : [];
       });
     });
+    measurement.append(renderMass(obj));
     body.append(renderFields([...summaryRows(obj), ...quantities]));
     const raw = document.createElement("details");
     raw.className = "inspector-raw";
@@ -239,13 +272,14 @@ export function initObjectInspector(viewer) {
     body.append(chooser);
   }
 
-  function show(key, trigger = null, focus = false) {
+  function show(key, trigger = null, focus = false, reveal = focus) {
     const obj = key && getObjectByKey(key);
     if (!obj && (key !== null || selected.length < 2)) return;
     currentKey = key;
     revision++;
     invoker = trigger || invoker;
     body.replaceChildren();
+    measurement.replaceChildren();
     body.scrollTop = 0;
     showStatus("");
     by(".inspector-actions").hidden = !obj;
@@ -262,11 +296,10 @@ export function initObjectInspector(viewer) {
     } else renderSelection();
     mount();
     window.dispatchEvent(new CustomEvent("inspection-changed", { detail: { key } }));
+    if (reveal && !wide.matches) panel.scrollIntoView({ block: "start", inline: "nearest" });
     if (focus) {
       const heading = by("#inspector-title");
-      if (!wide.matches) panel.scrollIntoView({ block: "nearest", inline: "nearest" });
       heading.focus({ preventScroll: true });
-      heading.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }
 
@@ -321,7 +354,7 @@ export function initObjectInspector(viewer) {
     selected = getSelectedObjects();
     if (detail.source === "viewer") {
       if (!selected.length) close();
-      else show(selected.length === 1 ? objectKey(selected[0]) : null);
+      else show(selected.length === 1 ? objectKey(selected[0]) : null, null, false, true);
     } else if (currentKey === null) {
       if (!selected.length) close();
       else show(selected.length === 1 ? objectKey(selected[0]) : null);

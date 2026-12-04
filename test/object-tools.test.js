@@ -5,6 +5,7 @@ import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey, rawFiel
 import { makeProjector, placeLabels } from "../src/labelLayout.js";
 import { exportToExcel } from "../src/excelExport.js";
 import { renderComponentLabel } from "../src/componentLabel.js";
+import { buildStatistics } from "../src/statisticsData.js";
 
 const raw = (name, properties) => ({ name, properties: Object.entries(properties).map(([name, value]) => ({ name, value })) });
 const tekla = {
@@ -102,4 +103,42 @@ test("Excel preserves the filtered scope and distinct records sharing a runtime 
   const detail = XLSX.utils.sheet_to_json(workbook.Sheets["Chi tiết"], { header: 1 });
   assert.deepEqual(detail.filter((row) => row[27] === 7).map((row) => row[26]).sort(), ["Architecture.rvt", "Steel.ifc"]);
   assert.ok(detail.some((row) => row[27] === 8));
+});
+
+test("Excel keeps Assembly and component mass on detail rows and avoids duplicate totals", () => {
+  const header = { id: 1, modelId: "tekla", name: "Cụm dầm", isAssemblyContainer: true, assemblyWeight: 981.25, assemblyWeightSource: "ifc" };
+  const steel = { id: 2, modelId: "tekla", name: "THÉP I", weight: 981.25, weightSource: "calculated", density: 7850 };
+  const concrete = { id: 3, modelId: "revit", name: "Vách bê tông", grossWeight: 4700, netWeight: 3525, weightSource: "ifc" };
+  const missing = { id: 4, modelId: "tekla", name: "Chưa có khối lượng" };
+  const getContainer = (row) => row.id === 2 || row.id === 4 ? header : null;
+  const writeFile = XLSX.writeFile;
+  let workbook;
+  const exportRecords = (objects) => {
+    const { rows, totals, contributions } = buildStatistics(objects, "assemblyContainer", "", getContainer);
+    exportToExcel(rows, "assemblyContainer", true, { contributions, savedContainers: [header], getChildrenFn: () => [steel, missing] });
+    const book = XLSX.read(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }), { type: "buffer" });
+    const sheet = (name) => XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1 });
+    assert.equal(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG")[7], totals.netWeight);
+    assert.equal(sheet("Theo Vật liệu").find(([row]) => row === "TỔNG CỘNG")[7], totals.netWeight);
+    return sheet;
+  };
+  try {
+    XLSX.writeFile = (value) => { workbook = value; };
+    const sheet = exportRecords([header, steel, concrete, missing]);
+    const detail = sheet("Chi tiết");
+    const byId = (id) => detail.find((row) => row[27] === id);
+    assert.deepEqual(byId(1).slice(15, 17), [981.25, 981.25]);
+    assert.deepEqual(byId(2).slice(15, 17), [981.25, 981.25]);
+    assert.deepEqual(byId(3).slice(15, 17), [4700, 3525]);
+    assert.equal(byId(2)[39], 7850);
+    assert.match(byId(2)[38], /Ước tính/);
+    assert.equal(byId(4)[15], "");
+    assert.equal(byId(4)[38], "Chưa có dữ liệu");
+    assert.equal(sheet("Tổng hợp").find(([row]) => row === "TỔNG CỘNG")[7], 4506.25);
+    assert.equal(sheet("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG")[13], 981.25);
+    const assemblyOnly = exportRecords([header]);
+    assert.equal(assemblyOnly("Theo Assembly Container").find(([row]) => row === "TỔNG CỘNG")[13], 981.25);
+  } finally {
+    XLSX.writeFile = writeFile;
+  }
 });

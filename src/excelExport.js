@@ -10,6 +10,9 @@
  */
 
 import XLSX from "xlsx-js-style";
+import { objectKey } from "./objectCatalog.js";
+import { massSourceLabel } from "./massQuantities.js";
+import { quantityTotals, toStatisticsObject } from "./statisticsData.js";
 
 // ── Red pastel color styles ──
 const border_thin = {
@@ -41,7 +44,7 @@ function styleRow(ws, row, colCount, style) {
 
 /**
  * Export data to Excel file.
- * @param {Array} data - Array of object records (children, not containers)
+ * @param {Array} data - Object and assembly records in the export scope
  * @param {string} groupBy - current grouping key
  * @param {boolean} selectedOnly - Whether exporting only selected items
  * @param {Object} options - { modelNames, savedContainers, assemblyChildrenMap }
@@ -52,8 +55,11 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     return;
   }
 
-  const { modelNames = [], savedContainers = [], getChildrenFn, summaryGroup,
+  const { modelNames = [], savedContainers = [], getChildrenFn, summaryGroup, contributions,
     scopeLabel = selectedOnly ? "Đã chọn" : "Toàn bộ dự án" } = options;
+  data = data.map(toStatisticsObject);
+  const totals = (rows) => quantityTotals(rows, contributions);
+  const grand = totals(data);
 
   const wb = XLSX.utils.book_new();
   const now = new Date();
@@ -67,16 +73,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   for (const obj of data) {
     const group = summaryGroup?.(obj);
     const key = group?.key ?? (getGroupKey(obj, groupBy) || "(Không xác định)");
-    if (!groups[key]) {
-      groups[key] = { label: group?.label ?? key, count: 0, netVolume: 0, grossVolume: 0, netWeight: 0, grossWeight: 0, grossArea: 0, netArea: 0 };
-    }
-    groups[key].count++;
-    groups[key].netVolume += obj.netVolume || obj.volume || 0;
-    groups[key].grossVolume += obj.grossVolume || obj.volume || 0;
-    groups[key].netWeight += obj.netWeight || obj.weight || 0;
-    groups[key].grossWeight += obj.grossWeight || obj.weight || 0;
-    groups[key].grossArea += obj.grossArea || obj.area || 0;
-    groups[key].netArea += obj.netArea || 0;
+    groups[key] ??= { label: group?.label ?? key, rows: [] };
+    groups[key].rows.push(obj);
   }
 
   const summaryHeader = [
@@ -89,33 +87,14 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     [getGroupLabel(groupBy), "Số lượng", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
   ];
 
-  let totalNetVolume = 0, totalGrossVolume = 0;
-  let totalNetWeight = 0, totalGrossWeight = 0;
-  let totalGrossArea = 0, totalNetArea = 0;
   const summaryRows = [];
 
   for (const key of Object.keys(groups).sort()) {
     const g = groups[key];
-    totalNetVolume += g.netVolume;
-    totalGrossVolume += g.grossVolume;
-    totalNetWeight += g.netWeight;
-    totalGrossWeight += g.grossWeight;
-    totalGrossArea += g.grossArea;
-    totalNetArea += g.netArea;
-    summaryRows.push([
-      g.label, g.count,
-      r(g.grossVolume, 6), r(g.netVolume, 6),
-      r(g.grossArea, 4), r(g.netArea, 4),
-      r(g.grossWeight, 2), r(g.netWeight, 2)
-    ]);
+    summaryRows.push([g.label, g.rows.length, ...quantityCells(totals(g.rows))]);
   }
   summaryRows.push([]);
-  summaryRows.push([
-    "TỔNG CỘNG", data.length,
-    r(totalGrossVolume, 6), r(totalNetVolume, 6),
-    r(totalGrossArea, 4), r(totalNetArea, 4),
-    r(totalGrossWeight, 2), r(totalNetWeight, 2)
-  ]);
+  summaryRows.push(["TỔNG CỘNG", data.length, ...quantityCells(grand)]);
 
   const wsSummary = XLSX.utils.aoa_to_sheet([...summaryHeader, ...summaryRows]);
   wsSummary["!cols"] = [{ wch: 35 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
@@ -148,6 +127,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       "Bolt Count", "Nut Type", "Nut Count", "Washer Type", "Washer Count",
       "Model", "Runtime ID", "Phần mềm nguồn", "Trạng thái thuộc tính", "Part Pos",
       "Revit Category", "Revit Family", "Revit Type", "Tầng", "Workset", "Phase", "Revit Assembly Code", "Nguồn khối lượng",
+      "Khối lượng riêng dùng để tính (kg/m³)",
     ],
   ];
 
@@ -193,23 +173,22 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       obj.ifcClass || "", obj.type || "",
       obj.assemblyPos || "", obj.assemblyName || "", obj.assemblyPosCode || "",
       obj.group || "", obj.material || "",
-      r(obj.grossVolume || obj.volume || 0, 6), r(obj.netVolume || obj.volume || 0, 6),
-      r(obj.grossArea || obj.area || 0, 4), r(obj.netArea || 0, 4),
-      r(obj.grossWeight || obj.weight || 0, 2), r(obj.netWeight || obj.weight || 0, 2),
+      ...quantityCells(obj, true),
       obj.boltStandard || obj.boltFullName || "", obj.boltSize || "",
       obj.boltLength || "", obj.boltGrade || "",
       obj.boltCount || "", obj.nutType || "", obj.nutCount || "",
       obj.washerType || "", obj.washerCount || "",
       obj.modelName || obj.modelId, obj.id, obj.sourceApp, obj.metadataStatus, obj.partPos,
       obj.revitCategory, obj.revitFamily, obj.revitType, obj.level, obj.revitWorkset, obj.revitPhase || obj.phase,
-      obj.classification, obj.isAssemblyContainer ? "Tổng hợp Assembly" : obj.weightSource || "",
+      obj.classification, massSourceLabel(obj),
+      obj.weightSource === "calculated" && obj.density > 0 ? obj.density : "",
     ]);
   }
 
   detailRows.push([]);
   detailRows.push([
     "", "TỔNG CỘNG", "", "", "", "", "", "", "", "", "",
-    r(totalGrossVolume, 6), r(totalNetVolume, 6), r(totalGrossArea, 4), r(totalNetArea, 4), r(totalGrossWeight, 2), r(totalNetWeight, 2),
+    ...quantityCells(grand),
   ]);
 
   const wsDetail = XLSX.utils.aoa_to_sheet([...detailHeader, ...detailRows]);
@@ -220,7 +199,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
     { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
     { wch: 10 }, { wch: 15 }, { wch: 10 }, { wch: 15 }, { wch: 10 },
     { wch: 25 }, { wch: 14 }, { wch: 20 }, { wch: 23 }, { wch: 16 },
-    { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 22 },
+    { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 56 }, { wch: 38 },
   ];
   const colCount = detailHeader[3].length - 1;
   const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: colCount } }];
@@ -259,16 +238,8 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
          "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
       ];
 
-      // Build lookup: containerKey → children from data
-      const dataLookup = new Map();
-      for (const obj of data) {
-        const key = `${obj.modelId}:${obj.id}`;
-        dataLookup.set(key, obj);
-      }
-
-      let grandGrossVol = 0, grandNetVol = 0;
-      let grandGrossWt = 0, grandNetWt = 0;
-      let grandGrossArea = 0, grandNetArea = 0;
+      const dataLookup = new Map(data.map((obj) => [objectKey(obj), obj]));
+      const sheetRows = [];
       let totalChildren = 0;
 
       // Sort containers
@@ -280,43 +251,23 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       });
 
       for (const container of sorted) {
-        const containerKey = `${container.modelId}:${container.id}`;
         const asmPos = container.assemblyPos || "";
         const asmName = container.assemblyName || "";
         const posCode = container.assemblyPosCode || "";
         const containerName = container.name || "";
 
-        // Get children
-        let children = [];
-        if (getChildrenFn) {
-          children = getChildrenFn(container.modelId, container.id);
-        }
-
-        // Calculate container totals from children
-        let cGrossVol = 0, cNetVol = 0, cGrossWt = 0, cNetWt = 0, cGrossArea = 0, cNetArea = 0;
-        for (const child of children) {
-          cGrossVol += child.grossVolume || child.volume || 0;
-          cNetVol += child.netVolume || child.volume || 0;
-          cGrossWt += child.grossWeight || child.weight || 0;
-          cNetWt += child.netWeight || child.weight || 0;
-          cGrossArea += child.grossArea || child.area || 0;
-          cNetArea += child.netArea || 0;
-        }
-
-        grandGrossVol += cGrossVol;
-        grandNetVol += cNetVol;
-        grandGrossWt += cGrossWt;
-        grandNetWt += cNetWt;
-        grandGrossArea += cGrossArea;
-        grandNetArea += cNetArea;
+        const children = (getChildrenFn?.(container.modelId, container.id) ?? [])
+          .map((child) => dataLookup.get(objectKey(child))).filter(Boolean);
+        const scopedContainer = dataLookup.get(objectKey(container));
+        const members = scopedContainer ? [scopedContainer, ...children] : children;
+        for (const member of members) sheetRows.push(member);
         totalChildren += children.length;
 
         // Container header row
         containerRows.push([
           asmPos, asmName, posCode, containerName,
           children.length, "", "", "",
-          r(cGrossVol, 6), r(cNetVol, 6), r(cGrossArea, 4), r(cNetArea, 4),
-          r(cGrossWt, 2), r(cNetWt, 2),
+          ...quantityCells(totals(members)),
         ]);
 
         // Children rows
@@ -324,12 +275,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
           containerRows.push([
             "", "", "", "",
             "", child.name || "", child.profile || "", child.ifcClass || "",
-            r(child.grossVolume || child.volume || 0, 6),
-            r(child.netVolume || child.volume || 0, 6),
-            r(child.grossArea || child.area || 0, 4),
-            r(child.netArea || 0, 4),
-            r(child.grossWeight || child.weight || 0, 2),
-            r(child.netWeight || child.weight || 0, 2),
+            ...quantityCells(child, true),
           ]);
         }
       }
@@ -339,8 +285,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       containerRows.push([
         "TỔNG CỘNG", `${savedContainers.length} containers`, "", "",
         totalChildren, "", "", "",
-        r(grandGrossVol, 6), r(grandNetVol, 6), r(grandGrossArea, 4), r(grandNetArea, 4),
-        r(grandGrossWt, 2), r(grandNetWt, 2),
+        ...quantityCells(totals(sheetRows)),
       ]);
 
       const wsContainer = XLSX.utils.aoa_to_sheet(containerRows);
@@ -395,7 +340,7 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   for (const gs of groupSheets) {
     if (gs.key === groupBy) continue;
     try {
-      const ws = createGroupSheet(data, gs.key, gs.label);
+      const ws = createGroupSheet(data, gs.key, gs.label, totals, grand);
       XLSX.utils.book_append_sheet(wb, ws, gs.sheetName);
     } catch (e) {
       console.warn(`[ExcelExport] Failed to create sheet "${gs.sheetName}":`, e);
@@ -424,62 +369,30 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
       codeMap[code][name][pos].push(obj);
     }
 
-    let grandNetVol = 0, grandGrossVol = 0;
-    let grandNetWt = 0, grandGrossWt = 0;
-    let grandArea = 0, grandNetAreaH = 0;
-
     for (const codeKey of Object.keys(codeMap).sort()) {
       const nameMap = codeMap[codeKey];
-      let codeNetVol = 0, codeGrossVol = 0, codeNetWt = 0, codeGrossWt = 0, codeArea = 0, codeNetArea = 0, codeCount = 0;
-      for (const nMap of Object.values(nameMap)) {
-        for (const items of Object.values(nMap)) {
-          for (const o of items) {
-            codeNetVol += o.netVolume || o.volume || 0;
-            codeGrossVol += o.grossVolume || o.volume || 0;
-            codeNetWt += o.netWeight || o.weight || 0;
-            codeGrossWt += o.grossWeight || o.weight || 0;
-            codeArea += o.grossArea || o.area || 0;
-            codeNetArea += o.netArea || 0;
-            codeCount++;
-          }
-        }
-      }
-      grandNetVol += codeNetVol; grandGrossVol += codeGrossVol;
-      grandNetWt += codeNetWt; grandGrossWt += codeGrossWt;
-      grandArea += codeArea; grandNetAreaH += codeNetArea;
-
-      hierRows.push([`▶ ${codeKey} (${codeCount})`, "", "", "", "", "", r(codeGrossVol, 6), r(codeNetVol, 6), r(codeArea, 4), r(codeNetArea, 4), r(codeGrossWt, 2), r(codeNetWt, 2)]);
+      const codeRows = Object.values(nameMap).flatMap((positions) => Object.values(positions).flat());
+      hierRows.push([`▶ ${codeKey} (${codeRows.length})`, "", "", "", "", "", ...quantityCells(totals(codeRows))]);
 
       for (const nameKey of Object.keys(nameMap).sort()) {
         const posMap = nameMap[nameKey];
-        let nVol = 0, nGVol = 0, nWt = 0, nGWt = 0, nA = 0, nNA = 0, nC = 0;
-        for (const items of Object.values(posMap)) {
-          for (const o of items) { nVol += o.netVolume || o.volume || 0; nGVol += o.grossVolume || o.volume || 0; nWt += o.netWeight || o.weight || 0; nGWt += o.grossWeight || o.weight || 0; nA += o.grossArea || o.area || 0; nNA += o.netArea || 0; nC++; }
-        }
-        hierRows.push(["", `▸ ${nameKey} (${nC})`, "", "", "", "", r(nGVol, 6), r(nVol, 6), r(nA, 4), r(nNA, 4), r(nGWt, 2), r(nWt, 2)]);
+        const nameRows = Object.values(posMap).flat();
+        hierRows.push(["", `▸ ${nameKey} (${nameRows.length})`, "", "", "", "", ...quantityCells(totals(nameRows))]);
 
         for (const posKey of Object.keys(posMap).sort()) {
           const items = posMap[posKey];
-          const pNV = items.reduce((s,o) => s + (o.netVolume || o.volume || 0), 0);
-          const pGV = items.reduce((s,o) => s + (o.grossVolume || o.volume || 0), 0);
-          const pNW = items.reduce((s,o) => s + (o.netWeight || o.weight || 0), 0);
-          const pGW = items.reduce((s,o) => s + (o.grossWeight || o.weight || 0), 0);
-          const pA = items.reduce((s,o) => s + (o.grossArea || o.area || 0), 0);
-          const pNA = items.reduce((s,o) => s + (o.netArea || 0), 0);
-          hierRows.push(["", "", `▹ ${posKey} (${items.length})`, "", "", "", r(pGV, 6), r(pNV, 6), r(pA, 4), r(pNA, 4), r(pGW, 2), r(pNW, 2)]);
+          hierRows.push(["", "", `▹ ${posKey} (${items.length})`, "", "", "", ...quantityCells(totals(items))]);
 
           for (const child of items.sort((a,b) => (a.name||"").localeCompare(b.name||""))) {
             hierRows.push(["", "", "", child.name || "", child.profile || "", child.ifcClass || "",
-              r(child.grossVolume || child.volume || 0, 6), r(child.netVolume || child.volume || 0, 6),
-              r(child.grossArea || child.area || 0, 4), r(child.netArea || 0, 4),
-              r(child.grossWeight || child.weight || 0, 2), r(child.netWeight || child.weight || 0, 2)]);
+              ...quantityCells(child, true)]);
           }
         }
       }
       hierRows.push([]);
     }
 
-    hierRows.push(["TỔNG CỘNG", "", `${data.length} objects`, "", "", "", r(grandGrossVol, 6), r(grandNetVol, 6), r(grandArea, 4), r(grandNetAreaH, 4), r(grandGrossWt, 2), r(grandNetWt, 2)]);
+    hierRows.push(["TỔNG CỘNG", "", `${data.length} objects`, "", "", "", ...quantityCells(grand)]);
 
     const wsHier = XLSX.utils.aoa_to_sheet(hierRows);
     wsHier["!cols"] = [{ wch: 25 }, { wch: 30 }, { wch: 25 }, { wch: 28 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
@@ -520,20 +433,11 @@ export function exportToExcel(data, groupBy, selectedOnly, options = {}) {
   console.log(`[ExcelExport] Exported ${data.length} records to ${filename}`);
 }
 
-function createGroupSheet(data, groupBy, label) {
+function createGroupSheet(data, groupBy, label, totals, grand) {
   const groups = Object.create(null);
   for (const obj of data) {
     const key = getGroupKey(obj, groupBy) || "(Không xác định)";
-    if (!groups[key]) {
-      groups[key] = { count: 0, netVolume: 0, grossVolume: 0, netWeight: 0, grossWeight: 0, grossArea: 0, netArea: 0 };
-    }
-    groups[key].count++;
-    groups[key].netVolume += obj.netVolume || obj.volume || 0;
-    groups[key].grossVolume += obj.grossVolume || obj.volume || 0;
-    groups[key].netWeight += obj.netWeight || obj.weight || 0;
-    groups[key].grossWeight += obj.grossWeight || obj.weight || 0;
-    groups[key].grossArea += obj.grossArea || obj.area || 0;
-    groups[key].netArea += obj.netArea || 0;
+    (groups[key] ??= []).push(obj);
   }
 
   const rows = [
@@ -542,20 +446,12 @@ function createGroupSheet(data, groupBy, label) {
     [label, "Số lượng", "Thể tích Gross (m³)", "Thể tích Net (m³)", "DT bề mặt Gross (m²)", "DT Net (m²)", "Khối lượng Gross (kg)", "Khối lượng Net (kg)"],
   ];
 
-  let totalNetVol = 0, totalGrossVol = 0;
-  let totalNetWt = 0, totalGrossWt = 0;
-  let totalArea = 0, totalNetArea = 0;
-
   for (const key of Object.keys(groups).sort()) {
-    const g = groups[key];
-    totalNetVol += g.netVolume; totalGrossVol += g.grossVolume;
-    totalNetWt += g.netWeight; totalGrossWt += g.grossWeight;
-    totalArea += g.grossArea; totalNetArea += g.netArea || 0;
-    rows.push([key, g.count, r(g.grossVolume, 6), r(g.netVolume, 6), r(g.grossArea, 4), r(g.netArea || 0, 4), r(g.grossWeight, 2), r(g.netWeight, 2)]);
+    rows.push([key, groups[key].length, ...quantityCells(totals(groups[key]))]);
   }
 
   rows.push([]);
-  rows.push(["TỔNG CỘNG", data.length, r(totalGrossVol, 6), r(totalNetVol, 6), r(totalArea, 4), r(totalNetArea, 4), r(totalGrossWt, 2), r(totalNetWt, 2)]);
+  rows.push(["TỔNG CỘNG", data.length, ...quantityCells(grand)]);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws["!cols"] = [{ wch: 35 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 22 }, { wch: 22 }];
@@ -610,6 +506,12 @@ function getGroupLabel(groupBy) {
     case "ifcClass": return "IFC Class";
     default: return groupBy;
   }
+}
+
+function quantityCells(quantity, detail = false) {
+  const { grossVolume, netVolume, grossArea, netArea, grossWeight, netWeight } = quantity;
+  const massCell = (mass) => detail ? (mass > 0 ? r(mass, 6) : "") : r(mass, 2);
+  return [r(grossVolume, 6), r(netVolume, 6), r(grossArea, 4), r(netArea, 4), massCell(grossWeight), massCell(netWeight)];
 }
 
 function r(n, d) {

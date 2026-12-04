@@ -51,14 +51,25 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     const selectionCalls = [];
     const propertyCalls = [];
     const beam = { id: 7, class: "IfcBeam", product: { name: "Beam 7" }, properties: [
-      { name: "Tekla Common", properties: [{ name: "PART_POS", value: "B7" }] },
+      { name: "Tekla Common", properties: [
+        { name: "PART_POS", value: "B7" },
+        { name: "ASSEMBLY_WEIGHT", value: 1000 },
+        { name: "NetWeight (t)", value: 0.4 },
+        { name: "GrossWeight", value: 450, type: 3 },
+        { name: "Weight per unit length", value: 5000, type: 3 },
+      ] },
     ] };
     const wall = { id: 7, class: "IfcWall", product: { name: "Wall 7" }, properties: [
       { name: "Revit Identity", properties: [{ name: "Family", value: "Basic Wall" },
         { name: "Assembly Code", value: "B2010" }, { name: "Type Mark", value: "W-1" }] },
+      { name: "Materials", properties: [{ name: "Structural Material", value: "Concrete" },
+        { name: "Mass Density", value: "2,35 t/m³" }] },
+      { name: "Qto_WallBaseQuantities", properties: [{ name: "NetVolume", value: 1.5, type: 2 },
+        { name: "GrossVolume", value: 2, type: 2 }] },
     ] };
     const assembly = { id: 90, class: "IfcElementAssembly", product: { name: "Frame" }, properties: [
-      { name: "Tekla Assembly", properties: [{ name: "ASSEMBLY_POS", value: "A-7" }] },
+      { name: "Tekla Assembly", properties: [{ name: "ASSEMBLY_POS", value: "A-7" },
+        { name: "ASSEMBLY_WEIGHT", value: 1000 }] },
     ] };
     const viewer = {
       getModels: async () => [{ id: "tekla", name: "Steel.ifc" }, { id: "revit", name: "Architecture.rvt" }],
@@ -89,11 +100,19 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(beamRecord.assemblyPos, "A-7");
     assert.equal(beamRecord.partPos, "B7");
     assert.equal(beamRecord.sourceApp, "Tekla");
+    assert.equal(beamRecord.netWeight, 400);
+    assert.equal(beamRecord.grossWeight, 450);
+    assert.equal(beamRecord.weightSource, "ifc");
+    assert.equal(explorer.getAllObjects().find(({ id }) => id === 90).weight, 1000);
     const wallRecord = explorer.getAllObjects().find(({ modelId }) => modelId === "revit");
     assert.equal(wallRecord.sourceApp, "Revit");
     assert.equal(wallRecord.classification, "B2010");
     assert.equal(wallRecord.assemblyPosCode, "");
     assert.equal(wallRecord.assemblyPos, "");
+    assert.equal(wallRecord.density, 2350);
+    assert.equal(wallRecord.netWeight, 3525);
+    assert.equal(wallRecord.grossWeight, 4700);
+    assert.equal(wallRecord.densitySource, "ifc");
 
     document.getElementById("search-input").value = "Wall 7";
     document.getElementById("select-filter-results").dispatchEvent(new Event("click"));
@@ -111,6 +130,15 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
         product: { name: modelId + (id === 0 ? " assembly" : " beam " + id) },
       })),
     }));
+    const [, revitCatalog] = catalogs;
+    const setVolume = (index, name, volume) => Object.assign(revitCatalog.objects[index], {
+      product: { name },
+      properties: [{ name: "Qto_BeamBaseQuantities", properties: [{ name: "NetVolume", value: volume }] }],
+    });
+    setVolume(1, "THÉP I:BF11-400X372X6X14:6270477", "0,125 m³");
+    setVolume(2, "Dầm bê tông cốt thép", "1000000000 mm³");
+    setVolume(3, "Cấu kiện chưa rõ vật liệu", 1);
+    setVolume(4, "Bê tông nhẹ", 1);
     const systemIcon = { id: 42 };
     const icons = new Map([[42, systemIcon]]);
     viewer.getObjects = async () => catalogs;
@@ -139,6 +167,13 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     };
     document.getElementById("search-input").value = "";
     await explorer.scanObjects();
+    const mass = (id) => explorer.getAllObjects().find((obj) => obj.modelId === "revit" && obj.id === id);
+    assert.equal(mass(2).netWeight, 981.25);
+    assert.equal(mass(2).weightSource, "calculated");
+    assert.equal(mass(3).netWeight, 2500);
+    assert.equal(mass(3).densitySource, "default");
+    assert.equal(mass(4).netWeight, 0);
+    assert.equal(mass(5).netWeight, 0);
     assert.equal(explorer.getAllObjects().length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/data-uid=/g).length, modelSize * 2);
     assert.equal(document.getElementById("object-tree").innerHTML.match(/class="tree-group tree-group-leaf"/g).length, 2,

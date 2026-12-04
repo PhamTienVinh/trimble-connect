@@ -4,6 +4,7 @@ import {
   getSelectedObjects,
   getSelectedIds,
   getAssemblyContainerForObject,
+  getAssemblyChildren,
   getSavedAssemblyContainers,
   getModelNames,
   setObjectSelection,
@@ -95,7 +96,8 @@ function readStatsScope(scope) {
 function getStatistics() {
   const scope = byId("stats-filter-scope").value;
   const groupBy = byId("stats-group-by").value;
-  return buildStatistics(readStatsScope(scope), groupBy, byId("stats-search").value, getAssemblyContainerForObject);
+  return buildStatistics(readStatsScope(scope), groupBy, byId("stats-search").value,
+    getAssemblyContainerForObject, getAssemblyChildren);
 }
 
 function updateStatistics() {
@@ -134,7 +136,7 @@ function updateStatistics() {
 }
 
 function metricLine(row, variant, key, digits) {
-  const value = row.isAssemblyContainer ? "—" : format.get(digits).format(row[key] || 0);
+  const value = row[key] > 0 ? format.get(digits).format(row[key]) : "—";
   return '<span class="metric-line" data-variant="' + variant + '"><small>' + variant + '</small><span>' + value + '</span></span>';
 }
 
@@ -315,6 +317,7 @@ async function exportExcel() {
       scopeLabel,
       modelNames,
       savedContainers: containers,
+      contributions: stats.contributions,
       getChildrenFn: (modelId, id) => childrenByAssembly.get(objectKey({ modelId, id })) || [],
       summaryGroup: (row) => {
         const { key, title, subtitle } = stats.groupByObject.get(objectKey(row));

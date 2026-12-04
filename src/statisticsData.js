@@ -1,4 +1,5 @@
 import { objectKey } from "./objectCatalog.js";
+import { objectMass } from "./massQuantities.js";
 
 export const QUANTITIES = [
   { label: "Thể tích", unit: "m³", gross: "grossVolume", net: "netVolume", digits: 6 },
@@ -6,31 +7,27 @@ export const QUANTITIES = [
   { label: "Khối lượng", unit: "kg", gross: "grossWeight", net: "netWeight", digits: 2 },
 ];
 const fields = QUANTITIES.flatMap(({ gross, net }) => [gross, net]);
-const common = { grossVolume: "volume", netVolume: "volume", grossArea: "area", grossWeight: "weight", netWeight: "weight" };
+const common = { grossVolume: "volume", netVolume: "volume", grossArea: "area" };
 const normalize = (value) => String(value ?? "").toLocaleLowerCase("vi").normalize("NFD")
   .replace(/\p{M}/gu, "").replace(/đ/g, "d");
 
 export function toStatisticsObject(obj) {
-  const row = { ...obj };
-  if (obj.isAssemblyContainer || obj.isAssemblyAggregate) {
-    for (const field of [...fields, "volume", "weight", "area"]) row[field] = 0;
-  } else {
-    for (const field of fields) row[field] = obj[field] || obj[common[field]] || 0;
-  }
+  const row = { ...obj, ...objectMass(obj) };
+  for (const field of Object.keys(common)) row[field] = obj[field] || obj[common[field]] || 0;
   return row;
 }
 
-export function quantityTotals(rows) {
+export function quantityTotals(rows, contributions) {
   const totals = Object.fromEntries(fields.map((field) => [field, 0]));
   for (const row of rows) {
-    for (const field of fields) totals[field] += row[field] || 0;
+    const quantity = contributions?.get(objectKey(row)) ?? row;
+    for (const field of fields) totals[field] += quantity[field] || 0;
   }
   return totals;
 }
 
-function groupInfo(obj, groupBy, getContainer) {
+function groupInfo(obj, groupBy, parent) {
   if (groupBy === "assemblyContainer") {
-    const parent = obj.isAssemblyContainer ? obj : getContainer(obj);
     return parent ? {
       key: objectKey(parent),
       title: [...new Set([parent.assemblyPos, parent.assemblyName || parent.name].filter(Boolean))].join(" · ") || "Assembly #" + parent.id,
@@ -42,15 +39,18 @@ function groupInfo(obj, groupBy, getContainer) {
   return { key: value, title: value };
 }
 
-export function buildStatistics(objects, groupBy, query, getContainer) {
+export function buildStatistics(objects, groupBy, query, getContainer, getChildren) {
   const terms = (normalize(query).match(/"[^"]*"|[^\s"]+/g) || [])
     .map((term) => term.replace(/^"|"$/g, "").trim()).filter(Boolean);
   const groupsByKey = new Map();
   const rows = [];
   const groupByObject = new Map();
+  const childrenByParent = new Map();
+  const rowsByKey = new Map();
   let missing = 0;
   for (const obj of objects) {
-    const info = groupInfo(obj, groupBy, getContainer);
+    const parent = obj.isAssemblyContainer ? obj : getContainer(obj);
+    const info = groupInfo(obj, groupBy, parent);
     if (terms.length) {
       const text = normalize([
         info.title, info.subtitle, obj.name, obj.profile, obj.modelName, obj.ifcClass,
@@ -64,11 +64,28 @@ export function buildStatistics(objects, groupBy, query, getContainer) {
     const group = groupsByKey.get(info.key);
     group.rows.push(row);
     rows.push(row);
-    groupByObject.set(objectKey(row), group);
+    const key = objectKey(row);
+    groupByObject.set(key, group);
+    rowsByKey.set(key, row);
+    if (parent && objectKey(parent) !== key) {
+      const parentKey = objectKey(parent);
+      if (!childrenByParent.has(parentKey)) childrenByParent.set(parentKey, []);
+      childrenByParent.get(parentKey).push(row);
+    }
+  }
+  const contributions = new Map();
+  for (const row of rows) {
+    if (!row.isAssemblyContainer && !row.isAssemblyAggregate) continue;
+    const key = objectKey(row);
+    const children = getChildren
+      ? getChildren(row.modelId, row.id).map((child) => rowsByKey.get(objectKey(child))).filter(Boolean)
+      : childrenByParent.get(key) || [];
+    const covered = quantityTotals(children.filter((child) => objectKey(child) !== key));
+    contributions.set(key, Object.fromEntries(fields.map((field) => [field, covered[field] > 0 ? 0 : row[field]])));
   }
   const groups = [...groupsByKey.values()];
-  for (const group of groups) group.totals = quantityTotals(group.rows);
+  for (const group of groups) group.totals = quantityTotals(group.rows, contributions);
   groups.sort((a, b) => Number(a.key === "outside-assembly") - Number(b.key === "outside-assembly") ||
     String(a.title).localeCompare(String(b.title), "vi", { numeric: true }));
-  return { rows, groups, groupByObject, totals: quantityTotals(rows), missing };
+  return { rows, groups, groupByObject, totals: quantityTotals(rows, contributions), contributions, missing };
 }

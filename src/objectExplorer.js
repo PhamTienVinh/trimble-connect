@@ -10,6 +10,7 @@ import { buildFieldCatalog, filterObjects, mergePropertySets, normalizeSearchTex
 import { renderScrollBlocks } from "./scrollBlocks.js";
 import { icon, setCommandText } from "./panelIcons.js";
 import { renderComponentLabel } from "./componentLabel.js";
+import { inferMaterialDensity, STEEL_DENSITY } from "./massQuantities.js";
 
 // ── State ──
 let apiRef = null;
@@ -539,7 +540,8 @@ async function scanCurrentModels() {
         const boltVolume = Math.PI * Math.pow(dMeters / 2, 2) * lMeters;
         const count = obj.boltCount > 0 ? obj.boltCount : 1;
         obj.volume = boltVolume * count;
-        obj.weight = obj.volume * 7850;
+        obj.weight = obj.volume * STEEL_DENSITY;
+        obj.density = STEEL_DENSITY;
         obj.area = Math.PI * dMeters * lMeters * count;
         obj.boltEstimated = true;
         obj.weightSource = "calculated";
@@ -551,7 +553,8 @@ async function scanCurrentModels() {
         const boltVolume = Math.PI * Math.pow(dMeters / 2, 2) * lMeters;
         const count = obj.boltCount > 0 ? obj.boltCount : 1;
         obj.volume = boltVolume * count;
-        obj.weight = obj.volume * 7850;
+        obj.weight = obj.volume * STEEL_DENSITY;
+        obj.density = STEEL_DENSITY;
         obj.area = Math.PI * dMeters * lMeters * count;
         obj.boltEstimated = true;
         obj.weightSource = "calculated";
@@ -1160,10 +1163,10 @@ function parseQuantityNumber(value) {
   if (!raw) return NaN;
 
   // Extract the first numeric-like token.
-  const m = raw.match(/[-+]?\d[\d.,]*/);
+  const m = raw.match(/[-+]?(?:\d[\d.,]*|[.,]\d+)(?:[eE][-+]?\d+)?/);
   if (!m) return NaN;
 
-  let numStr = m[0];
+  let [numStr, exponent] = m[0].toLowerCase().split("e");
   const hasDot = numStr.includes(".");
   const hasComma = numStr.includes(",");
 
@@ -1177,12 +1180,29 @@ function parseQuantityNumber(value) {
     if (decimalSep === ",") numStr = numStr.replace(",", ".");
   } else if (hasComma && !hasDot) {
     const parts = numStr.split(",");
-    if (parts.length === 2 && parts[1].length === 3) numStr = parts.join("");
+    if (parts.length === 2 && parts[1].length === 3 && !/^[-+]?0?$/.test(parts[0])) numStr = parts.join("");
     else numStr = numStr.replace(",", ".");
   }
 
-  const n = parseFloat(numStr);
+  const n = Number(exponent === undefined ? numStr : numStr + "e" + exponent);
   return Number.isFinite(n) ? n : NaN;
+}
+
+const MASS_UNITS = { kg: 1, g: 0.001, t: 1000, tonne: 1000, lb: 0.45359237, lbs: 0.45359237 };
+const VOLUME_UNITS = { m3: 1, mm3: 1e-9, cm3: 1e-6, ft3: 0.028316846592, in3: 0.000016387064, l: 0.001 };
+const DENSITY_UNITS = { "kg/m3": 1, "g/cm3": 1000, "t/m3": 1000, "lb/ft3": 16.01846337396 };
+
+const unitInName = /\s*[([]([^()\[\]]+)[)\]]$/;
+
+function parseEngineeringQuantity(prop, units) {
+  const value = typeof prop.value === "string" ? prop.value.trim().replace(/(?<=\d)\s+(?=\d{3}(?:\D|$))/g, "") : prop.value;
+  const suffix = typeof value === "string"
+    ? value.match(/^[-+]?(?:\d[\d.,]*|[.,]\d+)(?:e[-+]?\d+)?\s*(.*?)$/i)?.[1]
+    : "";
+  const unit = String(prop.unit || suffix || prop.name?.match(unitInName)?.[1] || "")
+    .toLowerCase().replace(/\s|\^/g, "").replace(/³/g, "3");
+  const factor = unit ? units[unit] : 1;
+  return parseQuantityNumber(value) * factor;
 }
 
 // ── Tekla Bolt & Fastener Property Detector ──
@@ -1549,7 +1569,7 @@ function parseObjectProperties(props, modelId) {
     isTekla: false,
     isAssemblyParent: false,     // Marked as IfcElementAssembly or assembly parent node
     isAssemblyComponent: false,  // Marked as component/child of an assembly
-    isAssemblyAggregate: false,  // Marked: quantities zeroed to prevent double-counting
+    isAssemblyAggregate: false,  // Marks totals for a whole assembly
     // ── Tekla Part Hierarchy ──
     partPos: "",          // PART_POS from Tekla (unique per part)
     isMainPart: false,    // MAIN_PART flag from Tekla
@@ -1589,7 +1609,7 @@ function parseObjectProperties(props, modelId) {
     allBoltProperties: {}, // All detected bolt properties
     // ── Density & Weight Source tracking ──
     density: 0,           // kg/m³ — the density used for weight calculation
-    densityLabel: "",     // Human-readable label: "Thép", "Bê tông", "Gỗ", "Nhôm"
+    densitySource: "",    // "ifc" or "default"
     weightSource: "",     // "ifc" = from IFC property, "calculated" = Volume × Density
     // ── Source Application Detection ──
     sourceApp: "",        // "Tekla" | "Revit" | "ArchiCAD" | "Allplan" | "AdvanceSteel" | "ETABS" | "Bentley" | ""
@@ -1860,7 +1880,7 @@ function parseObjectProperties(props, modelId) {
         } else if (asmClass === "code" && !result.assemblyPosCode) {
           result.assemblyPosCode = asmVal;
         } else if (asmClass === "weight") {
-          const asmW = parseQuantityNumber(asmVal);
+          const asmW = parseEngineeringQuantity(prop, MASS_UNITS);
           if (!isNaN(asmW) && asmW > 0 && asmW > result.assemblyWeight) {
             result.assemblyWeight = asmW;
             result.assemblyWeightSource = "ifc";
@@ -1885,7 +1905,8 @@ function parseObjectProperties(props, modelId) {
         propName === "material" ||
         propName === "vật liệu" ||
         propName === "materials" ||
-        propName === "materialname"
+        propName === "materialname" ||
+        sourceName === "structuralmaterial"
       ) {
         if (!result.material) result.material = String(propValue || "");
       }
@@ -1912,7 +1933,7 @@ function parseObjectProperties(props, modelId) {
         propName === "nominal volume" ||
         normalizedVolume === "nominalvolume"
       ) {
-        const v = parseQuantityNumber(propValue);
+        const v = parseEngineeringQuantity(prop, VOLUME_UNITS);
         if (!isNaN(v)) {
           if (v > result.volume) result.volume = v;
           const isNet = normalizedVolume.includes("net") || propName.includes("net");
@@ -1922,27 +1943,27 @@ function parseObjectProperties(props, modelId) {
         }
       }
 
-      // Weight (PropertyType.MassMeasure = 3, value in kg)
-      const normalizedWeight = propName.replace(/[\s_.\-]/g, "").replace(/[()]/g, "");
+      const normalizedWeight = normalizeSearchText(rawPropName.replace(unitInName, "")).replace(/[^a-z0-9]/g, "");
+      if (/^(?:density|massdensity|materialdensity|khoiluongrieng)$/.test(normalizedWeight)) {
+        const density = parseEngineeringQuantity(prop, DENSITY_UNITS);
+        if (density > 0 && !result.density) {
+          result.density = density;
+          result.densitySource = "ifc";
+        }
+      }
+
+      // Assembly/cast-unit quantities describe the aggregate, even when exported on each member.
+      const isAggregateMass = /assembly|castunit|^asmweight/.test(normalizedWeight) ||
+        /(?:assembly|castunit)$/.test(setNameNorm) && !/part|component/.test(normalizedWeight);
+      const isContainer = /elementassembly/i.test(result.ifcClass);
+      const isMass = /^(?:(?:net|gross|nominal|total|object|part|component)*(?:weight|mass|khoiluong|trongluong)(?:net|gross)?|(?:assembly|castunit|asm).*(?:weight|mass).*)$/
+        .test(normalizedWeight);
       if (
-        propType === 3 ||
-        propName === "weight" ||
-        propName === "khối lượng" ||
-        propName === "grossweight" ||
-        propName === "netweight" ||
-        propName === "mass" ||
-        propName === "trọng lượng" ||
-        normalizedWeight.includes("weight") ||
-        normalizedWeight.includes("mass") ||
-        // IFC BaseQuantities
-        normalizedWeight === "nominalmass" ||
-        normalizedWeight === "nominalweight" ||
-        normalizedWeight === "grossmass" ||
-        normalizedWeight === "netmass" ||
-        normalizedWeight === "totalmass" ||
-        normalizedWeight === "totalweight"
+        (!isAggregateMass || isContainer) &&
+        !/density|perunit|permeter|permetre|perlength|^unitweight|^unitmass|linearweight|linearmass/.test(normalizedWeight) &&
+        (propType === 3 || isMass)
       ) {
-        const w = parseQuantityNumber(propValue);
+        const w = parseEngineeringQuantity(prop, MASS_UNITS);
         if (!isNaN(w) && w > 0) {
           if (w > result.weight) {
             result.weight = w;
@@ -2222,23 +2243,11 @@ function parseObjectProperties(props, modelId) {
       if (isQtoPropertySet) {
         // Volume from Qto_ sets (e.g., Qto_BeamBaseQuantities/NetVolume)
         if (propNameNorm === "netvolume" || propNameNorm === "grossvolume" || propNameNorm === "volume") {
-          const v = parseQuantityNumber(propValue);
+          const v = parseEngineeringQuantity(prop, VOLUME_UNITS);
           if (!isNaN(v)) {
             if (v > result.volume) result.volume = v;
             if (propNameNorm === "netvolume" && v > result.netVolume) result.netVolume = v;
             if (propNameNorm === "grossvolume" && v > result.grossVolume) result.grossVolume = v;
-          }
-        }
-        // Weight from Qto_ sets
-        if (propNameNorm === "netweight" || propNameNorm === "grossweight" || propNameNorm === "weight" || propNameNorm === "mass") {
-          const w = parseQuantityNumber(propValue);
-          if (!isNaN(w) && w > 0) {
-            if (w > result.weight) {
-              result.weight = w;
-              result.weightSource = "ifc";
-            }
-            if ((propNameNorm === "netweight" || propNameNorm === "netmass") && w > result.netWeight) result.netWeight = w;
-            if ((propNameNorm === "grossweight" || propNameNorm === "grossmass") && w > result.grossWeight) result.grossWeight = w;
           }
         }
         // Area from Qto_ sets
@@ -2378,13 +2387,6 @@ function parseObjectProperties(props, modelId) {
 
   // Calculate weight from volume if not provided
   {
-    const steel = /\b(?:steel|stainless|a36|a572|a992|ss400|s235|s275|s355|s450)\b|thép/i.test(result.material);
-    const density = steel ? 7850 : 0;
-    const densityLabel = steel ? "Thép" : "";
-    // Store density info on every object for transparency
-    result.density = density;
-    result.densityLabel = densityLabel;
-
     // Fallbacks for volume
     if (result.volume === 0) {
       result.volume = Math.max(result.netVolume, result.grossVolume);
@@ -2412,15 +2414,17 @@ function parseObjectProperties(props, modelId) {
     if (result.netArea > 0 && result.grossArea === 0) result.grossArea = result.netArea;
     if (result.grossArea > 0 && result.netArea === 0) result.netArea = result.grossArea;
 
-    if (density && result.weight === 0 && result.volume > 0) {
-      result.weight = result.volume * density;
-      result.weightSource = "calculated";
-    }
-    if (density && result.netWeight === 0 && result.netVolume > 0) {
-      result.netWeight = result.netVolume * density;
-    }
-    if (density && result.grossWeight === 0 && result.grossVolume > 0) {
-      result.grossWeight = result.grossVolume * density;
+    if (!result.weight && result.volume > 0 && !/elementassembly/i.test(result.ifcClass)) {
+      if (!result.density) {
+        result.density = inferMaterialDensity(result);
+        if (result.density) result.densitySource = "default";
+      }
+      if (result.density) {
+        result.netWeight = result.netVolume * result.density;
+        result.grossWeight = result.grossVolume * result.density;
+        result.weight = Math.max(result.netWeight, result.grossWeight);
+        result.weightSource = "calculated";
+      }
     }
 
     // If weight came from IFC but no weightSource set yet, mark it
