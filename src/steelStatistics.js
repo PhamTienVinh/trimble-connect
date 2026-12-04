@@ -30,6 +30,7 @@ let result = null;
 let groupLimit = SCROLL_BATCH;
 let observer;
 let exporting = false;
+let showScopeTotals = false;
 const opened = new Map();
 
 export function initSteelStatistics() {
@@ -56,6 +57,7 @@ export function initSteelStatistics() {
     if (scope.value === "filtered") resetTable();
   });
   window.addEventListener("selection-changed", () => {
+    if (!getSelectedIds().size) showScopeTotals = false;
     if (!byId("tab-statistics").classList.contains("active")) return;
     if (scope.value === "selected") updateStatistics();
     else updateSelectionControls();
@@ -68,6 +70,10 @@ export function initSteelStatistics() {
     for (const option of byId("stats-metric-switch").querySelectorAll("button")) {
       option.setAttribute("aria-pressed", String(option === button));
     }
+  });
+  byId("stats-scope-toggle").addEventListener("click", () => {
+    showScopeTotals = !showScopeTotals;
+    updateScopeTotalsVisibility();
   });
   if (typeof IntersectionObserver === "function") {
     observer = new IntersectionObserver(loadScrolledRows, {
@@ -111,7 +117,6 @@ function updateStatistics() {
   }
   byId("stats-result-count").textContent = integer.format(rows.length) + " đối tượng";
   const metrics = byId("stats-metrics");
-  metrics.hidden = !rows.length;
   metrics.innerHTML = rows.length ? QUANTITIES.map(({ key, label, unit, gross, net, digits }) =>
     '<div class="stat-overview-metric"><div class="stat-overview-label">' + label + ' <span>' + unit + '</span></div>' +
     metricValues(totals, { key, gross, net, digits }) + '</div>').join("") : "";
@@ -287,10 +292,7 @@ function handleTableSelection(event) {
 function updateSelectionControls() {
   if (!result) return;
   const selected = getSelectedIds();
-  const inScope = result.rows.reduce((count, row) => count + Number(selected.has(objectKey(row))), 0);
-  const display = byId("stats-selection-count");
-  display.hidden = inScope === 0 || byId("stats-filter-scope").value === "selected";
-  display.textContent = integer.format(inScope) + " đã chọn";
+  updateScopeTotalsVisibility();
   for (const checkbox of byId("stats-table-body").querySelectorAll(".stat-checkbox")) {
     const rows = rowsForCheckbox(checkbox);
     const count = rows.reduce((sum, row) => sum + Number(selected.has(objectKey(row))), 0);
@@ -298,6 +300,16 @@ function updateSelectionControls() {
     checkbox.indeterminate = count > 0 && count < rows.length;
     checkbox.closest("tr").classList.toggle("stat-selected", count > 0);
   }
+}
+
+function updateScopeTotalsVisibility() {
+  const hasSelection = getSelectedIds().size > 0;
+  if (!hasSelection) showScopeTotals = false;
+  const hasResults = Boolean(result?.rows.length);
+  const toggle = byId("stats-scope-toggle");
+  toggle.hidden = !hasSelection || !hasResults;
+  toggle.setAttribute("aria-expanded", String(showScopeTotals));
+  byId("stats-metrics").hidden = !hasResults || (hasSelection && !showScopeTotals);
 }
 
 async function exportExcel() {

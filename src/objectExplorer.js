@@ -3228,33 +3228,23 @@ function updateSummary() {
   document.getElementById("total-objects-count").textContent =
     `${filteredObjects.length.toLocaleString("vi-VN")} cấu kiện`;
 
-  document.getElementById("selected-objects-count").textContent =
-    `${selectedIds.size.toLocaleString("vi-VN")} đã chọn`;
-
-  // Calculate and display stats for selected objects
-  const selStatsEl = document.getElementById("selected-stats");
-  const statsRow = document.getElementById("summary-stats-row");
-
-  if (selectedIds.size > 0) {
+  let metrics = "";
+  if (selectedIds.size) {
     const rows = getSelectedObjects().map(toStatisticsObject);
     const totals = quantityTotals(rows, assemblyContributions(rows, getAssemblyChildren));
-    const statsHtml = QUANTITIES.map(({ key, label, unit }) => {
-      const value = totals[key] > 0 ? quantityFormats.get(key).format(totals[key]) + " " + unit : "—";
-      return `<span class="sbadge"><b>${label}</b> ${value}</span>`;
+    metrics = QUANTITIES.map(({ key, label, unit }) => {
+      const value = totals[key] > 0 ? quantityFormats.get(key).format(totals[key]) : "—";
+      return `<div class="selection-metric" data-quantity="${key}"><dt>${label} <small>${unit}</small></dt><dd>${value}</dd></div>`;
     }).join("");
-
-    if (selStatsEl) {
-      selStatsEl.innerHTML = statsHtml;
-    }
-    if (statsRow) statsRow.hidden = false;
-  } else {
-    if (selStatsEl) {
-      selStatsEl.innerHTML = "";
-    }
-    if (statsRow) {
-      statsRow.hidden = true;
-      statsRow.open = false;
-    }
+  }
+  const count = selectedIds.size.toLocaleString("vi-VN") + " đã chọn";
+  for (const [summaryId, countId, metricsId] of [
+    ["objects-selection-summary", "selected-objects-count", "selected-stats"],
+    ["stats-selection-summary", "stats-selected-count", "stats-selected-totals"],
+  ]) {
+    document.getElementById(summaryId).hidden = !selectedIds.size;
+    document.getElementById(countId).textContent = count;
+    document.getElementById(metricsId).innerHTML = metrics;
   }
 }
 

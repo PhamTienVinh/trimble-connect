@@ -115,6 +115,7 @@ function renderMeasurement(obj, { key, label, unit, gross, net }) {
 
 export function initObjectInspector(viewer) {
   const dock = document.getElementById("inspector-dock");
+  const overlay = document.getElementById("inspector-overlay");
   const wide = matchMedia("(min-width: 700px)");
   const panel = document.createElement("section");
   panel.id = "object-inspector";
@@ -156,6 +157,7 @@ export function initObjectInspector(viewer) {
     tableRow?.remove();
     tableRow = null;
     dock.hidden = true;
+    overlay.hidden = true;
     highlighted?.removeAttribute("aria-current");
     highlighted = null;
   }
@@ -176,6 +178,7 @@ export function initObjectInspector(viewer) {
     notice.hidden = !outsideFilter;
     notice.textContent = outsideFilter ? "Cấu kiện nằm ngoài bộ lọc hiện tại." : "";
 
+    overlay.hidden = true;
     if (wide.matches) {
       if (panel.parentElement !== dock) dock.append(panel);
       tableRow?.remove();
@@ -197,9 +200,14 @@ export function initObjectInspector(viewer) {
         cell.append(panel);
         row.after(tableRow);
       }
-    } else {
-      const preceding = visibleAnchor?.closest(".tree-item, .label-preview-item") || tab.firstElementChild;
+    } else if (visibleAnchor) {
+      const preceding = visibleAnchor.closest(".tree-item, .label-preview-item");
       if (preceding.nextElementSibling !== panel) preceding.after(panel);
+      tableRow?.remove();
+      tableRow = null;
+    } else {
+      if (panel.parentElement !== overlay) overlay.append(panel);
+      overlay.hidden = false;
       tableRow?.remove();
       tableRow = null;
     }
@@ -264,8 +272,13 @@ export function initObjectInspector(viewer) {
 
   function renderSelection() {
     by("#inspector-title").textContent = integer.format(selected.length) + " cấu kiện đã chọn";
-    by(".inspector-identity").textContent = "Thuộc tính chung của vùng chọn";
-    body.append(renderFields(commonRows(selected)));
+    by(".inspector-identity").textContent = "";
+    const shared = document.createElement("details");
+    shared.className = "inspector-raw";
+    shared.innerHTML = "<summary>Thuộc tính chung</summary>";
+    shared.addEventListener("toggle", () => {
+      if (shared.open && shared.childElementCount === 1) shared.append(renderFields(commonRows(selected)));
+    });
     const chooser = document.createElement("details");
     chooser.className = "inspector-raw";
     chooser.innerHTML = '<summary>Xem một cấu kiện</summary><select aria-label="Cấu kiện đã chọn"></select>';
@@ -276,7 +289,7 @@ export function initObjectInspector(viewer) {
       for (const obj of selected) select.append(new Option(displayName(obj) + " · " + (obj.modelName || obj.modelId), objectKey(obj)));
     });
     select.addEventListener("change", () => { if (select.value) show(select.value, invoker); });
-    body.append(chooser);
+    body.append(shared, chooser);
   }
 
   function show(key, trigger = null, focus = false, reveal = focus) {
@@ -303,7 +316,7 @@ export function initObjectInspector(viewer) {
     } else renderSelection();
     mount();
     window.dispatchEvent(new CustomEvent("inspection-changed", { detail: { key } }));
-    if (reveal && !wide.matches) panel.scrollIntoView({ block: "start", inline: "nearest" });
+    if (reveal && !wide.matches && overlay.hidden) panel.scrollIntoView({ block: "start", inline: "nearest" });
     if (focus) {
       const heading = by("#inspector-title");
       heading.focus({ preventScroll: true });
@@ -353,6 +366,12 @@ export function initObjectInspector(viewer) {
     if (event.key === "Escape") close(true);
   });
   document.getElementById("workspace-panels").addEventListener("click", (event) => {
+    const selectionButton = event.target.closest("[data-inspect-selection]");
+    if (selectionButton) {
+      selected = getSelectedObjects();
+      if (selected.length) show(selected.length === 1 ? objectKey(selected[0]) : null, selectionButton, true);
+      return;
+    }
     const button = event.target.closest("[data-inspect-key]");
     if (button) show(button.dataset.inspectKey, button, true);
   });
@@ -360,8 +379,9 @@ export function initObjectInspector(viewer) {
   window.addEventListener("selection-changed", ({ detail }) => {
     selected = getSelectedObjects();
     if (detail.source === "viewer") {
-      if (!selected.length) close();
-      else show(selected.length === 1 ? objectKey(selected[0]) : null, null, false, true);
+      if (selected.length === 1) show(objectKey(selected[0]), null, false, true);
+      else if (selected.length > 1 && currentKey === null) show(null);
+      else close();
     } else if (currentKey === null) {
       if (!selected.length) close();
       else show(selected.length === 1 ? objectKey(selected[0]) : null);

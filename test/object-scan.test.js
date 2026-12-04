@@ -143,6 +143,17 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.deepEqual(selectionCalls.at(-1), { modelObjectIds: [{ modelId: "revit", objectRuntimeIds: [7] }] });
     assert.equal(explorer.getSelectedObjects()[0].name, "Wall 7");
 
+    explorer.setObjectSelection(["tekla:7", "revit:7", "tekla:90"]);
+    const selectionTotals = document.getElementById("selected-stats").innerHTML;
+    assert.equal(document.getElementById("stats-selected-totals").innerHTML, selectionTotals);
+    assert.equal(document.getElementById("stats-selected-count").textContent, "3 đã chọn");
+    for (const [quantity, value] of [["length", "13,375125"], ["weight", "3.925"], ["area", "12,49"], ["volume", "1,98"]]) {
+      assert.match(selectionTotals, new RegExp('data-quantity="' + quantity + '">.*?<dd>' + value.replace(".", "\\.") + "</dd>"));
+    }
+    explorer.setObjectSelection([]);
+    assert.equal(document.getElementById("objects-selection-summary").hidden, true);
+    assert.equal(document.getElementById("stats-selection-summary").hidden, true);
+
     // Both continuous lists extend beyond their former page sizes.
     const modelSize = 160;
     const catalogs = ["tekla", "revit"].map((modelId) => ({

@@ -106,14 +106,16 @@
         <div id="objects-summary" class="summary-bar">
           <div class="summary-row summary-counts">
             <span id="total-objects-count" aria-live="polite">0 cấu kiện</span>
-            <span id="selected-objects-count">0 đã chọn</span>
             <span id="groups-count">0 nhóm</span>
           </div>
           <p id="object-scan-status" class="object-scan-status" role="status"></p>
-          <details class="summary-stats" id="summary-stats-row" hidden>
-            <summary>Định lượng vùng chọn</summary>
-            <span id="selected-stats" class="summary-stats-grid"></span>
-          </details>
+          <section id="objects-selection-summary" class="selection-summary" aria-label="Tổng định lượng vùng chọn" hidden>
+            <div class="selection-summary-heading">
+              <strong id="selected-objects-count" aria-live="polite"></strong>
+              <button class="btn-subtle summary-action" type="button" data-inspect-selection aria-label="Xem thuộc tính vùng chọn">Thuộc tính</button>
+            </div>
+            <dl id="selected-stats" class="selection-totals"></dl>
+          </section>
         </div>
 
         <!-- Object Tree -->
@@ -135,10 +137,6 @@
 
 
     <section id="tab-statistics" class="tab-content" role="tabpanel" aria-labelledby="tab-statistics-btn">
-      <div class="view-heading">
-        <h2>Bảng định lượng</h2>
-        <button id="btn-export-scope" class="action-btn button-export" type="button" disabled><span data-icon="download" aria-hidden="true"></span><span class="button-label-text">Xuất Excel</span></button>
-      </div>
       <div class="action-bar command-strip" id="stats-action-bar" role="group" aria-label="Thao tác thống kê">
         <button id="btn-stats-select" class="action-btn button-primary" type="button" disabled><span data-icon="select" aria-hidden="true"></span><span class="button-label-text">Chọn kết quả</span></button>
         <button id="btn-container-isolate" class="action-btn button-isolate" type="button" aria-label="Chỉ hiện đã chọn" aria-pressed="false" disabled><span data-icon="eye" aria-hidden="true"></span><span class="button-label-text">Cô lập</span></button>
@@ -147,6 +145,7 @@
         <button id="btn-stats-collapse-all" class="action-btn" type="button" title="Thu gọn tất cả nhóm"><span data-icon="fold" aria-hidden="true"></span>Thu nhóm</button>
         <button id="btn-stats-refresh" class="action-btn" type="button"><span data-icon="refresh" aria-hidden="true"></span><span class="button-label-text">Quét lại</span></button>
         <button id="btn-stats-reset" class="action-btn button-reset" type="button" title="Đặt lại vùng chọn và hiển thị"><span data-icon="undo" aria-hidden="true"></span>Đặt lại</button>
+        <button id="btn-export-scope" class="action-btn button-export" type="button" disabled><span data-icon="download" aria-hidden="true"></span><span class="button-label-text">Xuất Excel</span></button>
       </div>
       <div class="statistics-toolbar">
         <div class="statistics-field">
@@ -179,33 +178,41 @@
             <option value="material">Vật liệu</option>
           </select>
         </div>
+        <div class="statistics-field statistics-search">
+          <label for="stats-search">Tìm trong danh sách</label>
+          <input id="stats-search" type="search" placeholder="Tên, mã, nhóm hoặc mô hình…" autocomplete="off" />
+        </div>
       </div>
 
       <section class="statistics-results" id="statistics-results" aria-label="Kết quả thống kê" data-mode="all">
         <div class="statistics-overview">
-          <span id="stats-scope-caption" class="scope-caption">Toàn dự án</span>
-          <strong id="stats-result-count">0 đối tượng</strong>
-          <span id="stats-group-count">0 nhóm</span>
-          <span id="stats-selection-count" aria-live="polite" hidden></span>
-        </div>
-        <div id="stats-metrics" class="stat-metrics" aria-label="Tổng định lượng" hidden></div>
-        <div class="statistics-tools">
-          <div class="statistics-search">
-            <input id="stats-search" type="search" aria-label="Tìm nhóm hoặc cấu kiện" placeholder="Tìm nhóm, tên, mã hoặc mô hình…" autocomplete="off" />
+          <div class="statistics-counts">
+            <span id="stats-scope-caption" class="scope-caption">Toàn dự án</span>
+            <strong id="stats-result-count">0 đối tượng</strong>
+            <span id="stats-group-count">0 nhóm</span>
           </div>
           <div class="metric-switch" id="stats-metric-switch" role="group" aria-label="Kiểu số liệu">
-            <button type="button" data-mode="all" aria-pressed="true" title="Ưu tiên Net, sau đó số chung của mô hình, cuối cùng Gross">Số liệu chính</button>
+            <button type="button" data-mode="all" aria-pressed="true" title="Số liệu chính ưu tiên Net, sau đó số chung của mô hình, cuối cùng Gross">Chính</button>
             <button type="button" data-mode="gross" aria-pressed="false">Gross</button>
             <button type="button" data-mode="net" aria-pressed="false">Net</button>
           </div>
         </div>
+        <section id="stats-selection-summary" class="selection-summary" aria-label="Tổng định lượng vùng chọn" hidden>
+          <div class="selection-summary-heading">
+            <strong id="stats-selected-count" aria-live="polite"></strong>
+            <button class="btn-subtle summary-action" type="button" data-inspect-selection aria-label="Xem thuộc tính vùng chọn">Thuộc tính</button>
+            <button class="btn-subtle summary-action" id="stats-scope-toggle" type="button" aria-controls="stats-metrics" aria-expanded="false" hidden>Tổng kết quả</button>
+          </div>
+          <dl id="stats-selected-totals" class="selection-totals"></dl>
+        </section>
+        <div id="stats-metrics" class="stat-metrics" aria-label="Tổng định lượng kết quả" hidden></div>
 
         <div id="stats-table-container" class="statistics-table-scroll" tabindex="0" aria-label="Danh sách thống kê">
           <table id="stats-table" role="table" aria-label="Định lượng theo nhóm" hidden>
             <thead role="rowgroup">
               <tr role="row">
                 <th scope="col" role="columnheader">Nhóm / cấu kiện</th>
-                <th scope="col" role="columnheader">Số lượng</th>
+                <th scope="col" role="columnheader" aria-label="Số lượng" title="Số lượng cấu kiện">SL</th>
                 <th scope="col" role="columnheader">Chiều dài <span>m</span></th>
                 <th scope="col" role="columnheader">Khối lượng <span>kg</span></th>
                 <th scope="col" role="columnheader">Diện tích <span>m²</span></th>
@@ -532,6 +539,7 @@
     </div>
     </div>
     <aside id="inspector-dock" aria-label="Thông tin cấu kiện" hidden></aside>
+    <aside id="inspector-overlay" aria-label="Thông tin cấu kiện" hidden></aside>
     </main>
   </div>
 
