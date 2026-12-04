@@ -27,10 +27,10 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
       const ctx = new Proxy({ measureText: (text) => ({ width: text.length * 10 }) }, {
         get: (target, key) => target[key] || (() => {}),
       });
-      return { getContext: () => ctx, toDataURL: () => "data:image/png;base64,mock" };
+      return Object.assign(makeElement(), { getContext: () => ctx, toDataURL: () => "data:image/png;base64,mock" });
     },
     getElementById(id) {
-      if (!ui.has(id)) ui.set(id, makeElement());
+      if (!ui.has(id)) ui.set(id, id === "label-sample" ? this.createElement("canvas") : makeElement());
       return ui.get(id);
     },
   };
@@ -258,7 +258,17 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
       "single-record assemblies appear once without a redundant group header");
     const labelManager = await server.ssrLoadModule("/src/labelManager.js");
     labelManager.initLabelManager({}, viewer);
-    await labelManager.applyLabels();
+    const power = document.getElementById("btn-toggle-labels");
+    document.getElementById("tab-labels").classList.contains = () => true;
+    const openTab = () => window.dispatchEvent(new CustomEvent("tab-changed", { detail: "labels" }));
+    openTab();
+    await until(() => document.getElementById("label-preview-count").textContent === "320");
+    document.getElementById("label-settings-button").dispatchEvent(new Event("click"));
+    document.getElementById("btn-reset-label-style").dispatchEvent(new Event("click"));
+    openTab();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual([...icons.values()], [systemIcon], "opening and editing only updates the panel");
+    power.dispatchEvent(new Event("click"));
     await until(() => document.getElementById("label-status-text").textContent === "Đã xử lý toàn bộ phạm vi nhãn.");
     assert.equal(icons.size, modelSize * 2, "319 objects plus an unrelated icon");
     assert.equal(document.getElementById("label-preview-list").innerHTML.match(/data-label-index=/g).length, modelSize * 2);
@@ -271,9 +281,26 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     await until(() => document.getElementById("label-status-text").textContent.includes("tập nhãn ưu tiên"));
     assert.equal(icons.size, 17, "adaptive fallback displays 16 labels and preserves unrelated icons");
     assert.ok(cameraRequests > 0);
-    await labelManager.clearLabels();
+    power.dispatchEvent(new Event("click"));
     await until(() => document.getElementById("label-status-text").textContent === "Nhãn 3D đang tắt");
     assert.deepEqual([...icons.values()], [systemIcon]);
+    displayMode.value = "all";
+    displayMode.dispatchEvent(new Event("change"));
+    let releaseBatch;
+    let lateBatches = 0;
+    viewer.addIcon = async batch => {
+      lateBatches++;
+      await new Promise(resolve => { releaseBatch = resolve; });
+      batch.forEach(icon => icons.set(icon.id, icon));
+    };
+    power.dispatchEvent(new Event("click"));
+    await until(() => Boolean(releaseBatch));
+    power.dispatchEvent(new Event("click"));
+    openTab();
+    releaseBatch();
+    await until(() => document.getElementById("label-status-text").textContent === "Nhãn 3D đang tắt");
+    assert.deepEqual([...icons.values()], [systemIcon], "late add is cleaned up even after re-entering the tab");
+    assert.equal(lateBatches, 1);
   } finally {
     for (const interval of intervals) clearInterval(interval);
     await server.close();

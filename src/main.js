@@ -11,7 +11,7 @@ import "./fonts/be-vietnam-pro.css";
 import "./panel.css";
 import { initObjectExplorer } from "./objectExplorer.js";
 import { initSteelStatistics } from "./steelStatistics.js";
-import { initLabelManager } from "./labelManager.js";
+import { initLabelManager, initLabelPanel } from "./labelManager.js";
 import { initObjectInspector } from "./objectInspector.js";
 import { initPanelChrome } from "./panelIcons.js";
 
@@ -86,6 +86,7 @@ async function init() {
   console.log("[TC Extension] Initializing...");
   initTabs();
   initPanelChrome();
+  initLabelPanel();
   document.getElementById("app-version").textContent = "v" + version;
   const retryConnection = document.getElementById("btn-retry-connect");
   retryConnection.addEventListener("click", () => window.location.reload());

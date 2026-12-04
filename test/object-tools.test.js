@@ -1,4 +1,5 @@
 import test from "node:test";
+import { DEFAULT_STYLE, inkFor, measureBadge, readStyle } from "../src/labelBadge.js";
 import assert from "node:assert/strict";
 import XLSX from "xlsx-js-style";
 import { buildFieldCatalog, filterObjects, mergePropertySets, objectKey, rawFieldKey, readField } from "../src/objectCatalog.js";
@@ -86,6 +87,34 @@ test("camera projection rejects points behind the camera and layout preserves pr
   const layout = placeLabels(entries, project, { width: 800, height: 400, size: 140, limit: 32 });
   assert.deepEqual(layout.map(({ key }) => key), ["revit:7", "tekla:8"]);
   assert.deepEqual(placeLabels(entries, null, { limit: 2 }), entries.slice(0, 2));
+});
+
+test("long Vietnamese labels wrap at the chosen font size and layout uses the painted bounds", () => {
+  const measured = [];
+  const ctx = { measureText(value) {
+    const size = Number(this.font.match(/(\d+)px/)[1]);
+    measured.push(size);
+    return { width: Array.from(value).length * size / 2 };
+  } };
+  globalThis.document = { createElement: () => ({ getContext: () => ctx }) };
+  try {
+    const style = readStyle({ fontSize: 28, showDetails: true, enabled: true, bgColor: "invalid" });
+    assert.equal(style.bgColor, DEFAULT_STYLE.bgColor);
+    assert.equal(style.enabled, undefined);
+    assert.equal(inkFor("#fffabc"), "#000000");
+    assert.equal(inkFor("#15283b"), "#ffffff");
+    const content = { text: "Dầm biên mái HEA-400 ".repeat(8), subText: "S355 · B-12" };
+    const badge = measureBadge(content, "DẦM", style);
+    assert.equal(badge.lines.length, 2);
+    assert.ok(badge.lines[1].endsWith("…"));
+    assert.equal(badge.detail, content.subText);
+    assert.deepEqual(new Set(measured), new Set([28, 22]));
+    const anchor = x => ({ key: x, position: { x, y: 200 }, badge });
+    const entries = [anchor(160), anchor(170), anchor(470)];
+    assert.deepEqual(placeLabels(entries, p => p, { width: 700, height: 400, limit: 32 }), [entries[0], entries[2]]);
+  } finally {
+    delete globalThis.document;
+  }
 });
 
 test("Excel preserves the filtered scope and distinct records sharing a runtime ID", () => {

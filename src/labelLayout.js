@@ -61,24 +61,33 @@ export function placeLabels(entries, project, { width, height, size, limit }) {
   }
   const visible = [];
   const cells = new Map();
-  // The badge and leader occupy the upper part of the sprite.
-  const footprintWidth = size + 8;
-  const footprintHeight = size * 0.65 + 8;
+  const cellSize = 64;
   for (const entry of entries) {
     const point = project(entry.position);
     if (!point || point.x < 0 || point.y < 0 || point.x > width || point.y > height) continue;
-    const col = Math.floor(point.x / footprintWidth);
-    const row = Math.floor(point.y / footprintHeight);
-    let overlaps = false;
-    for (let x = col - 1; x <= col + 1 && !overlaps; x++) {
-      for (let y = row - 1; y <= row + 1 && !overlaps; y++) {
-        const other = cells.get(`${x}:${y}`);
-        overlaps = Boolean(other && Math.abs(other.x - point.x) < footprintWidth &&
-          Math.abs(other.y - point.y) < footprintHeight);
+    const badge = entry.badge;
+    const w = badge?.width ?? size;
+    const top = point.y + (badge?.top ?? -size * 0.65);
+    const bottom = badge ? point.y + Math.max(0, badge.top + badge.height) : point.y;
+    const box = { left: point.x - w / 2 - 4, right: point.x + w / 2 + 4, top: top - 4, bottom: bottom + 4 };
+    const keys = [];
+    let overlap = false;
+    for (let x = Math.floor(box.left / cellSize); !overlap && x <= Math.floor(box.right / cellSize); x++) {
+      for (let y = Math.floor(box.top / cellSize); y <= Math.floor(box.bottom / cellSize); y++) {
+        const key = x + ":" + y;
+        if (cells.get(key)?.some(other => other.left < box.right && other.right > box.left &&
+          other.top < box.bottom && other.bottom > box.top)) {
+          overlap = true;
+          break;
+        }
+        keys.push(key);
       }
     }
-    if (overlaps) continue;
-    cells.set(`${col}:${row}`, point);
+    if (overlap) continue;
+    for (const key of keys) {
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(box);
+    }
     visible.push(entry);
     if (visible.length >= limit) break;
   }

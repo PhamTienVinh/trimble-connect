@@ -13,19 +13,25 @@ import { buildFieldCatalog, normalizeSearchText, objectKey, readField } from "./
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
+import { DEFAULT_STYLE, readStyle, measureBadge, drawBadge } from "./labelBadge.js";
 import { setCommandText } from "./panelIcons.js";
 import { renderComponentLabel } from "./componentLabel.js";
 
 
 let viewerRef = null;
 let labelsEnabled = false;
+let loadingPaused = false;
 let currentLabelField = "smartName";
 let labelScope = "all";
 let labelCategory = "all";
 let labelLimit = 32;
 let labelDisplayMode = "all";
 let geometryVersion = 0;
-let compactCanvas;
+let spriteCanvas;
+let panelReady = false;
+let scopeDirty = true;
+let refreshTimer;
+const STYLE_KEY = "ddc.labels.style.v1";
 const uncertainIcons = new Map();
 const resolved = new Set();
 const positioned = new Map();
@@ -35,13 +41,13 @@ let counts = { noPosition: 0, noField: 0, unavailable: 0 };
 let labelEpoch = 0;
 let styleRevision = "";
 let camera = null;
-let paused = false;
+
 let targetsDirty = true;
 let renderTimer = null;
 let rendering = false;
 let renderAgain = false;
 let previewQuery = "";
-let autoOpened = false;
+
 let warmIndex = 0;
 let focusedObject = null;
 let targetObjects = [];
@@ -52,31 +58,7 @@ const badgeCache = new Map();
 const activeLabels = new Map();
 const activeByIconId = new Map();
 
-// ── Cấu hình tùy biến nhãn (Mặc định) ──
-const DEFAULT_LABEL_CONFIG = {
-  bgColor: "#2563EB", // Màu nền mặc định
-  textColor: "#FFFFFF", // Màu chữ
-  borderColor: "#FFFFFF", // Màu viền
-  borderWidth: 1.5, // Độ dày viền (px)
-  borderRadius: 8, // Bo góc (px)
-  fontSize: 16, // Cỡ chữ (px) — Đã tăng lên 16px to rõ ràng, dễ đọc trên 3D
-  scale: 1.15, // Độ to nhỏ (tỉ lệ) — Mặc định 1.15x hiển thị to bản, sắc nét
-  opacity: 0.95, // Độ mờ nền
-  zOffset: 0.0, // Độ cao nhô khỏi bề mặt (m) — 0.0 = chân ghim chạm đúng bề mặt cấu kiện
-  unitScale: "auto", // "auto" | "mm" | "m"
-  badgeMode: "anchorLeader", // "anchorLeader" | "canvasBadge" | "card2Line" | "centroidBadge" | "pinMarker"
-  anchorPos: "topSurface", // "topSurface" | "centroid"
-  colorByCategory: true, // Tự động tô màu theo loại cấu kiện
-  addCategoryPrefix: true, // Thêm tiền tố loại ([DẦM], [CỘT], [BẢN MÃ])
-  clickToSelect: true, // Nhấp nhãn trên 3D để sáng cấu kiện
-  hasShadow: true, // Bóng đổ 3D
-  showIcon: true, // Hiện biểu tượng icon
-  fallbackToName: true, // Tự động dùng Tên nếu trường trống
-  zoomOnClick: true, // Zoom camera khi nhấp thẻ trong danh sách
-};
-
-// Cấu hình hiện hành
-let labelConfig = { ...DEFAULT_LABEL_CONFIG };
+let labelConfig = { ...DEFAULT_STYLE };
 
 // ── Phân loại Cấu kiện Kết cấu Thép / BIM Thông Minh ──
 export function classifyObjectCategory(obj) {
@@ -235,482 +217,17 @@ const CATEGORY_PRIORITY = {
   mep: 4,
 };
 
-// ── Biểu tượng Icon đại diện cho từng loại trường ──
-const FIELD_ICONS = {
-  smartName: "✨",
-  ifcType: "🏢",
-  ifcBeamType: "🪵",
-  ifcMemberType: "🏗️",
-  ifcColumnType: "🏛️",
-  ifcPlateType: "📐",
-  productName: "📦",
-  productObjectType: "🏷️",
-  profile: "📏",
-  name: "🏷️",
-  material: "🪨",
-  assemblyName: "🏗️",
-  assemblyPos: "📍",
-  assemblyPosCode: "🔢",
-  referenceName: "📎",
-  ifcClass: "🧱",
-  weight: "⚖️",
-  volume: "📦",
-  length: "📏",
-  type: "📦",
-  modelName: "📁",
-  revitType: "🔧",
-  revitFamily: "🏠",
-  level: "🏢",
-  description: "📝",
-  tag: "🔖",
-  group: "📁",
-};
-
-// ── Danh sách các trường hiển thị ──
-export const LABEL_FIELD_OPTIONS = [
-  { value: "smartName", label: "✨ Tên nhận diện thông minh (Smart Recognition - Đề xuất)" },
-  { value: "ifcType", label: "🏢 IFC Type / Tiết diện chung (Beam / Member / Column Type)" },
-  { value: "ifcBeamType", label: "🪵 Ifc Beam Type (Dầm)" },
-  { value: "ifcMemberType", label: "🏗️ Ifc Member Type (Thanh kết cấu)" },
-  { value: "ifcColumnType", label: "🏛️ Ifc Column Type (Cột)" },
-  { value: "ifcPlateType", label: "📐 Ifc Plate Type (Bản mã)" },
-  { value: "productName", label: "📦 Product Name (Tên cấu kiện từ file IFC)" },
-  { value: "productObjectType", label: "🏷️ Product Object Type" },
-  { value: "profile", label: "📏 Profile / Tiết diện (HSS, W, IPE...)" },
-  { value: "name", label: "🏷️ Tên Object" },
-  { value: "material", label: "🪨 Vật liệu (STEEL, Concrete...)" },
-  { value: "assemblyName", label: "🏗️ Assembly Name / Mark" },
-  { value: "assemblyPos", label: "📍 Assembly Pos / Part Pos" },
-  { value: "assemblyPosCode", label: "🔢 Position Code" },
-  { value: "referenceName", label: "📎 Reference Name" },
-  { value: "ifcClass", label: "🧱 IFC Class" },
-  { value: "weight", label: "⚖️ Khối lượng (kg / tấn)" },
-  { value: "volume", label: "📦 Thể tích (m³)" },
-  { value: "length", label: "📏 Chiều dài (mm)" },
-  { value: "type", label: "📦 Object Type" },
-  { value: "modelName", label: "📁 File IFC / Model Name" },
-  { value: "revitType", label: "🔧 Revit Type" },
-  { value: "revitFamily", label: "🏠 Revit Family" },
-  { value: "level", label: "🏢 Tầng / Level" },
-  { value: "description", label: "📝 Mô tả" },
-  { value: "tag", label: "🔖 Tag" },
-];
-
-/**
- * Trích xuất Bounding Box từ đối tượng trả về của TC Workspace API
- * Kiểm tra chặt chẽ isFinite cho tất cả 6 trục (X, Y, Z, min, max) để không bao giờ lọt NaN vào Three.js!
- */
-function hexToRgba(hex, alpha = 1.0) {
-  let cleanHex = (hex || "#2563EB").replace("#", "");
-  if (cleanHex.length === 3) {
-    cleanHex = cleanHex.split("").map((c) => c + c).join("");
-  }
-  const num = parseInt(cleanHex, 16);
-  const r = (num >> 16) & 255;
-  const g = (num >> 8) & 255;
-  const b = num & 255;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-/**
- * Tạo icon Ghim 3D dạng Pin Marker sắc nét trong Square Canvas (512x512 PNG)
- * Điểm chóp nhọn của ghim đặt chính xác tại (cx, cy) để chạm đúng bề mặt 3D!
- */
-function createPinMarkerCanvas(color = "#2563EB", textSymbol = "📍", pixels = 512) {
-  const squareSize = 512;
-  const canvas = document.createElement("canvas");
-  canvas.width = squareSize;
-  canvas.height = squareSize;
-  const ctx = canvas.getContext("2d");
-
-  ctx.clearRect(0, 0, squareSize, squareSize);
-
-  const cx = squareSize / 2; // 256
-  const cy = squareSize / 2; // 256 — Điểm ghim chạm đúng tâm 3D!
-
-  const headR = 56;
-  const headCy = cy - 88;
-  const tipX = cx;
-  const tipY = cy;
-
-  // Drop shadow
-  if (labelConfig.hasShadow) {
-    ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-    ctx.shadowBlur = 16;
-    ctx.shadowOffsetY = 6;
-  }
-
-  // Pin outer path
-  ctx.beginPath();
-  ctx.arc(cx, headCy, headR, Math.PI * 0.85, Math.PI * 0.15, false);
-  ctx.lineTo(tipX, tipY);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-
-  if (labelConfig.hasShadow) {
-    ctx.restore();
-  }
-
-  // White border
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = "#FFFFFF";
-  ctx.stroke();
-
-  // Inner white circle
-  ctx.beginPath();
-  ctx.arc(cx, headCy, 38, 0, Math.PI * 2);
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fill();
-
-  // Symbol inside
-  ctx.font = `bold 36px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(textSymbol, cx, headCy);
-
-  return {
-    dataUrl: encodeSprite(canvas, pixels),
-    squareSize,
-  };
-}
-
-/**
- * Vẽ thẻ nhãn tùy biến lên HTML5 Canvas sắc nét (512x512 PNG)
- * Trả về Data URI PNG Base64 trong Canvas VUÔNG (Square Canvas)
- *
- * ĐẶC BIỆT:
- * Trong Three.js Sprite quad, tâm sprite (0.5, 0.5) nằm tại tọa độ 3D `pointIcon.position`.
- * Bằng cách đặt điểm chân kim Bullseye ◉ tại TÂM CANVAS (cx, cy):
- * -> Chân kim Bullseye ◉ sẽ 100% khóa chặt vào bề mặt cấu kiện, KHÔNG BAO GIỜ BỊ LỆCH
- *    khi xoay hoặc phóng to/thu nhỏ camera 3D!
- * -> Nhãn chữ to, rõ ràng, đậm nét phía trên chân kim dẫn (Leader Stem) giúp người xem
- *    nhận biết từ xa thẻ này đang trỏ thẳng vào cấu kiện nào!
- * -> Tự động co cỡ chữ thông minh (auto-fit) để nội dung luôn nằm gọn bên trong thẻ,
- *    bảo đảm 100% KHÔNG BAO GIỜ BỊ CẮT XÉN CHỮ (anti-clipping)!
- */
-function createLabelBadgeCanvas(text, iconSymbol = "🏷️", subText = null, category = "other", pixels = 512) {
-  const fontFace = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
-
-  // Xác định màu nền hiệu dụng (nếu bật tô màu theo loại)
-  let effectiveBgColor = labelConfig.bgColor;
-  if (labelConfig.colorByCategory && CATEGORY_COLORS[category]) {
-    effectiveBgColor = CATEGORY_COLORS[category];
-  }
-
-  // Xử lý tiền tố phân loại ([DẦM], [CỘT], [BẢN MÃ])
-  let displayMain = text || "";
-  if (labelConfig.addCategoryPrefix && CATEGORY_LABELS_VI[category]) {
-    const prefix = `[${CATEGORY_LABELS_VI[category]}]`;
-    if (!displayMain.startsWith(prefix) && !displayMain.startsWith("[")) {
-      displayMain = `${prefix} ${displayMain}`;
-    }
-  }
-
-  // Cho phép chuỗi ký tự hiển thị đầy đủ (lên đến 45 ký tự)
-  const displayStr = displayMain.length > 45 ? displayMain.slice(0, 42) + "…" : displayMain;
-  const displaySubStr = subText && subText.length > 38 ? subText.slice(0, 36) + "…" : subText;
-
-  // Cỡ chữ vẽ trên canvas 512px: Đảm bảo chữ to, rõ ràng và tỷ lệ chuẩn
-  // Với fontSize = 16 và scale = 1.15 -> effectiveFontSize = 40px trên canvas 512px
-  let effectiveFontSize = Math.round(Math.max(14, labelConfig.fontSize) * 2.2 * Math.max(0.75, labelConfig.scale));
-
-  // Dùng canvas tạm để đo chiều rộng text và tự động co font chữ vừa vặn trong canvas
-  const tempCanvas = document.createElement("canvas");
-  const tempCtx = tempCanvas.getContext("2d");
-  tempCtx.font = `bold ${effectiveFontSize}px ${fontFace}`;
-
-  let contentWidth = Math.ceil(tempCtx.measureText(displayStr).width);
-
-  // Chiều rộng tối đa cho chữ trong canvas 512px (chừa khoảng đệm an toàn)
-  const maxContentWidth = 380;
-  while (contentWidth > maxContentWidth && effectiveFontSize > 24) {
-    effectiveFontSize -= 1;
-    tempCtx.font = `bold ${effectiveFontSize}px ${fontFace}`;
-    contentWidth = Math.ceil(tempCtx.measureText(displayStr).width);
-  }
-
-  const is2Line = Boolean(displaySubStr);
-  const subFontSize = Math.round(effectiveFontSize * 0.72);
-
-  if (is2Line) {
-    tempCtx.font = `normal ${subFontSize}px ${fontFace}`;
-    const subWidth = Math.ceil(tempCtx.measureText(displaySubStr).width);
-    contentWidth = Math.max(contentWidth, subWidth);
-  }
-
-  const showIcon = labelConfig.showIcon && Boolean(iconSymbol);
-  const iconWidth = showIcon ? Math.round(effectiveFontSize * 1.05) : 0;
-  const iconSpacing = showIcon ? Math.round(effectiveFontSize * 0.35) : 0;
-
-  const horizPadding = Math.round(24 * Math.max(0.8, labelConfig.scale));
-  const vertPadding = Math.round(14 * Math.max(0.8, labelConfig.scale));
-
-  const badgeWidth = Math.min(
-    Math.max(contentWidth + iconWidth + iconSpacing + horizPadding * 2, 160),
-    470
-  );
-  const badgeHeight = is2Line
-    ? Math.round(effectiveFontSize + subFontSize + vertPadding * 2 + 10)
-    : Math.round(effectiveFontSize + vertPadding * 2 + 4);
-
-  const mode = labelConfig.badgeMode;
-
-  // Kích thước Canvas VUÔNG CHUẨN 512 x 512 px (GPU Friendly)
-  const squareSize = 512;
-  const canvas = document.createElement("canvas");
-  canvas.width = squareSize;
-  canvas.height = squareSize;
-  const ctx = canvas.getContext("2d");
-
-  ctx.clearRect(0, 0, squareSize, squareSize);
-
-  const cx = squareSize / 2; // 256
-  const cy = squareSize / 2; // 256 (Điểm neo chuẩn tại tâm 3D!)
-
-  if (mode === "centroidBadge") {
-    // ══════════════════════════════════════════════════════════
-    // CHẾ ĐỘ 1: BÁM TÂM 3D CẤU KIỆN (CENTROID)
-    // ══════════════════════════════════════════════════════════
-    const bx = Math.round(cx - badgeWidth / 2);
-    const by = Math.round(cy - badgeHeight / 2);
-    const r = Math.min(Math.round(labelConfig.borderRadius * 2.5), badgeHeight / 2);
-
-    if (labelConfig.hasShadow) {
-      ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 6;
-    }
-
-    drawRoundedRect(ctx, bx, by, badgeWidth, badgeHeight, r);
-    ctx.fillStyle = hexToRgba(effectiveBgColor, labelConfig.opacity);
-    ctx.fill();
-
-    if (labelConfig.hasShadow) ctx.restore();
-
-    if (labelConfig.borderWidth > 0) {
-      drawRoundedRect(ctx, bx, by, badgeWidth, badgeHeight, r);
-      ctx.strokeStyle = labelConfig.borderColor;
-      ctx.lineWidth = labelConfig.borderWidth * 2;
-      ctx.stroke();
-    }
-
-    renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displaySubStr, iconSymbol, showIcon, iconWidth, iconSpacing, horizPadding, vertPadding, effectiveFontSize, subFontSize, is2Line, fontFace);
-
-  } else if (mode === "anchorLeader") {
-    // ══════════════════════════════════════════════════════════
-    // CHẾ ĐỘ 2: CHÂN KIM DẪN BÁM ĐỈNH BỀ MẶT (BIM LEADER STEM)
-    // - Điểm Bullseye ◉ nằm tại (cx, cy) chạm đúng bề mặt kim loại!
-    // - Cột chân kim dẫn (Leader Stem) vươn lên nối vào thẻ nhãn!
-    // ══════════════════════════════════════════════════════════
-    const stemHeight = Math.round(36 * Math.max(0.8, labelConfig.scale));
-    const by = Math.round(cy - stemHeight - badgeHeight);
-    const bx = Math.round(cx - badgeWidth / 2);
-    const r = Math.min(Math.round(labelConfig.borderRadius * 2.5), badgeHeight / 2);
-
-    // 1. Điểm neo Bullseye ◉ tại (cx, cy) chạm trực tiếp bề mặt
-    const dotOuterR = 13;
-    const dotMidR = 9;
-    const dotInnerR = 5;
-
-    if (labelConfig.hasShadow) {
-      ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 4;
-    }
-
-    // Đường kim dẫn (Leader Stem)
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx, by + badgeHeight);
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = "#FFFFFF";
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx, by + badgeHeight);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = effectiveBgColor;
-    ctx.stroke();
-
-    // Vòng ngoài Bullseye (Trắng)
-    ctx.beginPath();
-    ctx.arc(cx, cy, dotOuterR, 0, Math.PI * 2);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fill();
-
-    // Vòng giữa (Màu thẻ)
-    ctx.beginPath();
-    ctx.arc(cx, cy, dotMidR, 0, Math.PI * 2);
-    ctx.fillStyle = effectiveBgColor;
-    ctx.fill();
-
-    // Điểm tâm trắng
-    ctx.beginPath();
-    ctx.arc(cx, cy, dotInnerR, 0, Math.PI * 2);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fill();
-
-    // 2. Vẽ thân thẻ nhãn phía trên
-    drawRoundedRect(ctx, bx, by, badgeWidth, badgeHeight, r);
-    ctx.fillStyle = hexToRgba(effectiveBgColor, labelConfig.opacity);
-    ctx.fill();
-
-    if (labelConfig.hasShadow) ctx.restore();
-
-    // Viền thẻ
-    if (labelConfig.borderWidth > 0) {
-      drawRoundedRect(ctx, bx, by, badgeWidth, badgeHeight, r);
-      ctx.strokeStyle = labelConfig.borderColor;
-      ctx.lineWidth = labelConfig.borderWidth * 2;
-      ctx.stroke();
-    }
-
-    // Vẽ chữ
-    renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displaySubStr, iconSymbol, showIcon, iconWidth, iconSpacing, horizPadding, vertPadding, effectiveFontSize, subFontSize, is2Line, fontFace);
-
-  } else {
-    // ══════════════════════════════════════════════════════════
-    // CHẾ ĐỘ 3: THẺ CHỮ CÓ ĐUÔI TAM GIÁC (PILL BADGE / CARD 2-LINE)
-    // Đuôi tam giác nhọn chạm chính xác vào (cx, cy)
-    // ══════════════════════════════════════════════════════════
-    const tailHeight = Math.round(18 * Math.max(0.8, labelConfig.scale));
-    const by = Math.round(cy - tailHeight - badgeHeight);
-    const bx = Math.round(cx - badgeWidth / 2);
-    const r = Math.min(Math.round(labelConfig.borderRadius * 2.5), badgeHeight / 2);
-    const tailHalfW = 16;
-
-    if (labelConfig.hasShadow) {
-      ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 6;
-    }
-
-    ctx.beginPath();
-    ctx.moveTo(bx + r, by);
-    ctx.lineTo(bx + badgeWidth - r, by);
-    ctx.quadraticCurveTo(bx + badgeWidth, by, bx + badgeWidth, by + r);
-    ctx.lineTo(bx + badgeWidth, by + badgeHeight - r);
-    ctx.quadraticCurveTo(bx + badgeWidth, by + badgeHeight, bx + badgeWidth - r, by + badgeHeight);
-
-    ctx.lineTo(cx + tailHalfW, by + badgeHeight);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(cx - tailHalfW, by + badgeHeight);
-
-    ctx.lineTo(bx + r, by + badgeHeight);
-    ctx.quadraticCurveTo(bx, by + badgeHeight, bx, by + badgeHeight - r);
-    ctx.lineTo(bx, by + r);
-    ctx.quadraticCurveTo(bx, by, bx + r, by);
-    ctx.closePath();
-
-    ctx.fillStyle = hexToRgba(effectiveBgColor, labelConfig.opacity);
-    ctx.fill();
-
-    if (labelConfig.hasShadow) ctx.restore();
-
-    if (labelConfig.borderWidth > 0) {
-      ctx.beginPath();
-      ctx.moveTo(bx + r, by);
-      ctx.lineTo(bx + badgeWidth - r, by);
-      ctx.quadraticCurveTo(bx + badgeWidth, by, bx + badgeWidth, by + r);
-      ctx.lineTo(bx + badgeWidth, by + badgeHeight - r);
-      ctx.quadraticCurveTo(bx + badgeWidth, by + badgeHeight, bx + badgeWidth - r, by + badgeHeight);
-
-      ctx.lineTo(cx + tailHalfW, by + badgeHeight);
-      ctx.lineTo(cx, cy);
-      ctx.lineTo(cx - tailHalfW, by + badgeHeight);
-
-      ctx.lineTo(bx + r, by + badgeHeight);
-      ctx.quadraticCurveTo(bx, by + badgeHeight, bx, by + badgeHeight - r);
-      ctx.lineTo(bx, by + r);
-      ctx.quadraticCurveTo(bx, by, bx + r, by);
-      ctx.closePath();
-
-      ctx.strokeStyle = labelConfig.borderColor;
-      ctx.lineWidth = labelConfig.borderWidth * 2;
-      ctx.stroke();
-    }
-
-    renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displaySubStr, iconSymbol, showIcon, iconWidth, iconSpacing, horizPadding, vertPadding, effectiveFontSize, subFontSize, is2Line, fontFace);
-  }
-
-  return {
-    dataUrl: encodeSprite(canvas, pixels),
-    squareSize,
-  };
-}
-
-/**
- * Vẽ hình chữ nhật bo góc
- */
-function drawRoundedRect(ctx, x, y, width, height, radius) {
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + width - radius, y);
-  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-  ctx.lineTo(x + width, y + height - radius);
-  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-  ctx.lineTo(x + radius, y + height);
-  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
-  ctx.closePath();
-}
-
-/**
- * Vẽ chữ và biểu tượng lên thẻ
- */
-function renderBadgeText(ctx, bx, by, badgeWidth, badgeHeight, displayStr, displaySubStr, iconSymbol, showIcon, iconWidth, iconSpacing, horizPadding, vertPadding, effectiveFontSize, subFontSize, is2Line, fontFace) {
-  let drawX = bx + horizPadding;
-
-  if (is2Line) {
-    const line1Y = by + vertPadding + Math.round(effectiveFontSize * 0.82);
-    const line2Y = line1Y + Math.round(subFontSize * 1.25);
-
-    if (showIcon) {
-      ctx.font = `${Math.round(effectiveFontSize * 1.05)}px ${fontFace}`;
-      ctx.fillText(iconSymbol, drawX, line1Y + Math.round(subFontSize * 0.35));
-      drawX += iconWidth + iconSpacing;
-    }
-
-    ctx.font = `bold ${effectiveFontSize}px ${fontFace}`;
-    ctx.fillStyle = labelConfig.textColor;
-    ctx.fillText(displayStr, drawX, line1Y);
-
-    ctx.font = `normal ${subFontSize}px ${fontFace}`;
-    ctx.fillStyle = hexToRgba(labelConfig.textColor, 0.88);
-    ctx.fillText(displaySubStr, drawX, line2Y);
-  } else {
-    const baselineY = by + vertPadding + Math.round(effectiveFontSize * 0.82);
-
-    if (showIcon) {
-      ctx.font = `${Math.round(effectiveFontSize * 0.95)}px ${fontFace}`;
-      ctx.fillText(iconSymbol, drawX, baselineY);
-      drawX += iconWidth + iconSpacing;
-    }
-
-    ctx.font = `bold ${effectiveFontSize}px ${fontFace}`;
-    ctx.fillStyle = labelConfig.textColor;
-    ctx.fillText(displayStr, drawX, baselineY);
-  }
-}
-
-/**
- * Khởi tạo Label Manager
- */
-
 export function initLabelManager(api, viewer) {
   viewerRef = viewer;
-  const openTab = () => {
-    if (!autoOpened) applyLabels();
-  };
-  window.addEventListener("tab-changed", (event) => {
-    if (event.detail === "labels") openTab();
+  initLabelPanel();
+  syncPower();
+  window.addEventListener("tab-changed", ({ detail }) => {
+    if (detail !== "labels") return;
+    if (scopeDirty) scheduleLabelRender(0);
+    else {
+      updatePreviewFocus();
+      updateLivePreview();
+    }
   });
   document.getElementById("label-preview-search").addEventListener("input", (event) => {
     previewQuery = normalizeSearchText(event.target.value);
@@ -743,43 +260,45 @@ export function initLabelManager(api, viewer) {
       const key = objectKey(focusedObject);
       focusedObject = getObjectByKey(key) || null;
     }
-    if (labelsEnabled) applyLabels();
+    invalidateScope();
   });
   window.addEventListener("objects-filtered", () => {
-    if (labelsEnabled && labelScope === "filtered") applyLabels();
+    if (labelScope === "filtered") invalidateScope();
   });
   window.addEventListener("selection-changed", ({ detail }) => {
-    if (!labelsEnabled) return;
     const selected = getSelectedIds();
     focusedObject = selected.size === 1 ? getSelectedObjects()[0] || null : null;
-    updatePreviewFocus(selected.size === 1 && detail.source === "viewer");
-    if (labelScope === "selected") applyLabels();
-    else if (labelDisplayMode === "adaptive") scheduleLabelRender();
+    if (document.getElementById("tab-labels").classList.contains("active")) {
+      updatePreviewFocus(selected.size === 1 && detail?.source === "viewer");
+      updateLivePreview();
+    }
+    if (labelScope === "selected") invalidateScope();
+    else if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender();
   });
   window.addEventListener("inspection-changed", ({ detail }) => {
     focusedObject = getObjectByKey(detail.key) || getSelectedObjects()[0] || null;
-    updatePreviewFocus();
+    if (document.getElementById("tab-labels").classList.contains("active")) {
+      updatePreviewFocus();
+      updateLivePreview();
+    }
     if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
   });
   window.addEventListener("resize", () => { if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(); });
-  window.addEventListener("objects-visibility-changed", () => { if (labelsEnabled && labelScope === "visible") applyLabels(); });
+  window.addEventListener("objects-visibility-changed", () => { if (labelScope === "visible") invalidateScope(); });
   onEvent("viewer.onCameraChanged", (event) => {
     camera = event?.data || event;
     if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender();
   });
   onEvent("viewer.onModelStateChanged", () => {
-    if (labelsEnabled && labelScope === "visible") applyLabels();
+    if (labelScope === "visible") invalidateScope();
   });
   onEvent("viewer.onIconPicked", handleIconPicked);
 
-  bindUIControls();
-  bindCustomizationControls();
-  updateLivePreview();
-  if (document.getElementById("tab-labels").classList.contains("active")) openTab();
+  invalidateScope();
 }
 
 function handleIconPicked(event) {
-  if (!labelConfig.clickToSelect) return;
+  if (!labelsEnabled || !labelConfig.clickToSelect) return;
   const payload = event?.data ?? event;
   const picks = Array.isArray(payload) ? payload : [payload];
   for (const pick of picks) {
@@ -796,7 +315,7 @@ async function selectLabelObject(obj, zoom, trigger = null) {
   focusedObject = obj;
   updatePreviewFocus(true);
   window.dispatchEvent(new CustomEvent("object-inspected", { detail: { key, trigger } }));
-  if (labelsEnabled && !paused) scheduleLabelRender(0);
+  if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
   const selector = { modelObjectIds: [{ modelId: obj.modelId, objectRuntimeIds: [obj.id] }] };
   try {
     await setObjectSelection([key]);
@@ -818,9 +337,9 @@ function scheduleLabelRender(delay = 100) {
     rendering = true;
     reconcileLabels().catch((error) => {
       console.warn("[LabelManager] Could not update icons", error);
-      showStopButton(false);
       showProgressBar(false);
-      updateUIState(activeLabels.size, "Viewer chưa cập nhật được nhãn. Bấm Cập nhật để thử lại.", targetObjects.length);
+      updateUIState(activeLabels.size, labelsEnabled ? "Chưa cập nhật được nhãn. Hãy bấm Đọc lại vị trí." : "Viewer chưa đồng bộ. Bấm Thử lại để cập nhật.", targetObjects.length);
+      if (!labelsEnabled) document.getElementById("label-retry").hidden = false;
     }).finally(() => {
       rendering = false;
       if (renderAgain) {
@@ -832,6 +351,7 @@ function scheduleLabelRender(delay = 100) {
 }
 
 async function readTargetObjects() {
+  if (!viewerRef) return [];
   if (labelScope === "selected") return getSelectedObjects();
   if (labelScope === "filtered") return getFilteredObjects();
   if (labelScope === "visible") {
@@ -857,15 +377,14 @@ function sortedTargets(objects) {
 function getAnchor(entry) {
   const geometry = geometryCache.get(entry.key);
   if (!geometry || geometry.status !== "positioned") return null;
-  if (!geometry.box) return geometry.point;
-  const { min, max } = geometry.box;
   const scale = labelConfig.unitScale === "mm" ? 0.001 : 1;
-  const centered = labelConfig.anchorPos === "centroid";
-  return {
-    x: ((min.x + max.x) / 2) * scale,
-    y: ((min.y + max.y) / 2) * scale,
-    z: (centered ? (min.z + max.z) / 2 : max.z) * scale + (centered ? 0 : Number(labelConfig.zOffset)),
-  };
+  let point = geometry.point;
+  if (geometry.box) {
+    const { min, max } = geometry.box;
+    point = { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2,
+      z: labelConfig.anchorPos === "centroid" ? (min.z + max.z) / 2 : max.z };
+  }
+  return { x: point.x * scale, y: point.y * scale, z: point.z * scale + labelConfig.zOffset };
 }
 
 function priorityEntries() {
@@ -894,26 +413,24 @@ async function removeIcons(entries, stillCurrent) {
   }
 }
 
-function makeIcon(entry, size, pixels, revision) {
-  const { text, subText } = entry.content;
-  const symbol = FIELD_ICONS[currentLabelField] || "🏷️";
-  const imageKey = JSON.stringify([revision, entry.category, text, subText]);
+function makeIcon(entry, revision) {
+  const { category, badge } = entry;
+  const imageKey = JSON.stringify([labelConfig.theme === "category" ? category : "", badge.lines, badge.detail]);
   let path = badgeCache.get(imageKey);
   if (!path) {
-    const color = labelConfig.colorByCategory ? CATEGORY_COLORS[entry.category] : labelConfig.bgColor;
-    path = labelConfig.badgeMode === "pinMarker"
-      ? createPinMarkerCanvas(color, symbol, pixels).dataUrl
-      : createLabelBadgeCanvas(text, symbol, subText, entry.category, pixels).dataUrl;
+    spriteCanvas ||= document.createElement("canvas");
+    drawBadge(spriteCanvas, badge, labelConfig, CATEGORY_COLORS[category]);
+    path = spriteCanvas.toDataURL("image/png");
     if (badgeCache.size >= 384) badgeCache.delete(badgeCache.keys().next().value);
     badgeCache.set(imageKey, path);
   }
-  const icon = { id: nextIconId++, iconPath: path, size, position: entry.position };
+  const icon = { id: nextIconId++, iconPath: path, size: badge.side, position: entry.position };
   return { key: entry.key, obj: entry.obj, icon, revision };
 }
 
-async function addIcons(entries, size, pixels, revision, stillCurrent) {
+async function addIcons(entries, revision, stillCurrent) {
   async function send(batch) {
-    if (!batch.length || !stillCurrent() || paused) return;
+    if (!batch.length || !stillCurrent()) return;
     try {
       await viewerRef.addIcon(batch.map(({ icon }) => icon));
       for (const entry of batch) {
@@ -941,10 +458,10 @@ async function addIcons(entries, size, pixels, revision, stillCurrent) {
     }
   }
 
-  for (let start = 0; start < entries.length && stillCurrent() && !paused; start += 16) {
+  for (let start = 0; start < entries.length && stillCurrent() && !loadingPaused; start += 16) {
     const batch = entries.slice(start, start + 16)
       .filter(({ key }) => !activeLabels.has(key) && !renderFailures.has(key))
-      .map((entry) => makeIcon(entry, size, pixels, revision));
+      .map((entry) => makeIcon(entry, revision));
     await send(batch);
     await yieldFrame();
   }
@@ -985,7 +502,8 @@ async function resolveEntries(batch, stillCurrent) {
       counts.noField++;
       continue;
     }
-    const placed = { ...entry, position, content };
+    const badge = measureBadge(content, CATEGORY_LABELS_VI[entry.category], labelConfig);
+    const placed = { ...entry, position, content, badge };
     if (labelDisplayMode === "adaptive") positioned.set(entry.key, placed);
     toDraw.push(placed);
   }
@@ -1006,15 +524,26 @@ async function reconcileLabels() {
   const stillCurrent = () => epoch === labelEpoch;
   if (!labelsEnabled) {
     await clearOwnedIcons(stillCurrent);
-    if (stillCurrent()) updateUIState(0);
-    return;
+    if (!stillCurrent()) return;
+    updateUIState(0);
   }
 
-  if (targetsDirty) {
+  if (scopeDirty && (labelsEnabled || document.getElementById("tab-labels").classList.contains("active"))) {
     const objects = await readTargetObjects();
     if (!stillCurrent()) return;
     targetObjects = sortedTargets(objects);
     targetIndex = new Map(targetObjects.map((entry, index) => [entry.key, index]));
+    scopeDirty = false;
+    renderPreviewList();
+    updateLivePreview();
+  }
+  if (!labelsEnabled || refreshTimer) return;
+  if (loadingPaused) {
+    updateUIState(activeLabels.size, "Đã tạm dừng gắn nhãn.", targetObjects.length);
+    return;
+  }
+
+  if (targetsDirty) {
     warmIndex = 0;
     resolved.clear();
     positioned.clear();
@@ -1022,24 +551,24 @@ async function reconcileLabels() {
     renderFailures.clear();
     counts = { noPosition: 0, noField: 0, unavailable: 0 };
     targetsDirty = false;
-    renderPreviewList();
-    // Keep existing icons while the replacement session resolves the same keys.
-    const revision = getIconStyle();
     if (uncertainIcons.size) await clearUncertainIcons();
     if (!stillCurrent()) return;
-    await removeIcons([...activeLabels.values()].filter((entry) =>
-      !targetIndex.has(entry.key) || entry.revision !== revision), stillCurrent);
+    await removeIcons([...activeLabels.values()].filter(entry => !targetIndex.has(entry.key)), stillCurrent);
     if (!stillCurrent()) return;
   }
 
   const revision = getIconStyle();
   const all = labelDisplayMode === "all";
-  const pixels = getSpritePixels();
-  const size = Math.round((all ? 108 : 146) * labelConfig.scale);
-  if (!paused && resolved.size < targetObjects.length) {
-    const newlyPositioned = await resolveEntries(nextEntries(), stillCurrent);
+  if (resolved.size < targetObjects.length) {
+    const entries = nextEntries();
+    const newlyPositioned = await resolveEntries(entries, stillCurrent);
     if (!stillCurrent()) return;
     if (all) {
+      // Replace each processed batch in place so editing a style does not
+      // first wipe the labels for the rest of a large model.
+      const stale = entries.map(({ key }) => activeLabels.get(key)).filter(entry => entry && entry.revision !== revision);
+      await removeIcons(stale, stillCurrent);
+      if (!stillCurrent()) return;
       for (const entry of newlyPositioned) {
         if (!activeLabels.has(entry.key)) pendingIcons.set(entry.key, entry);
       }
@@ -1049,15 +578,15 @@ async function reconcileLabels() {
 
   let missingProjection = false;
   if (all) {
-    if (!paused && pendingIcons.size) {
+    if (pendingIcons.size) {
       const batch = [...pendingIcons.values()].slice(0, 80);
-      await addIcons(batch, size, pixels, revision, stillCurrent);
+      await addIcons(batch, revision, stillCurrent);
       if (!stillCurrent()) return;
       for (const { key } of batch) {
         if (activeLabels.has(key) || renderFailures.has(key)) pendingIcons.delete(key);
       }
     }
-  } else if (!paused) {
+  } else {
     if (!camera && typeof viewerRef.getCamera === "function") {
       try { camera = await viewerRef.getCamera(); } catch {}
       if (!stillCurrent()) return;
@@ -1075,36 +604,30 @@ async function reconcileLabels() {
         if (!priority.has(entry.key) && !activeLabels.has(entry.key)) yield entry;
       }
     }
-    const layout = placeLabels(candidates(), project, { width, height, size, limit: project ? labelLimit : Math.min(labelLimit, 16) });
+    const layout = placeLabels(candidates(), project, { width, height, limit: project ? labelLimit : Math.min(labelLimit, 16) });
     const desired = new Set(layout.map(({ key }) => key));
-    await removeIcons([...activeLabels.values()].filter(({ key }) => !desired.has(key)), stillCurrent);
+    await removeIcons([...activeLabels.values()].filter(entry => !desired.has(entry.key) || entry.revision !== revision), stillCurrent);
     if (!stillCurrent()) return;
-    await addIcons(layout, size, pixels, revision, stillCurrent);
+    await addIcons(layout, revision, stillCurrent);
     if (!stillCurrent()) return;
   }
 
   const warming = resolved.size < targetObjects.length || (all && pendingIcons.size > 0);
   const message = !targetObjects.length ? "Không có đối tượng trong phạm vi này."
-    : paused ? "Đã tạm dừng."
     : warming ? "Đang xử lý vị trí và gắn nhãn…"
     : missingProjection && positioned.size ? "Chưa đủ dữ liệu camera. Đang hiện một tập nhãn ưu tiên."
     : all ? "Đã xử lý toàn bộ phạm vi nhãn."
     : "Đang hiện nhãn theo góc nhìn.";
   updateUIState(activeLabels.size, message, targetObjects.length);
-  showStopButton(warming && !paused);
-  showProgressBar(warming && !paused, targetObjects.length ? resolved.size / targetObjects.length * 100 : 0);
-  if (warming && !paused) scheduleLabelRender(all ? 10 : 80);
+  document.getElementById("label-pause").hidden = !warming && !loadingPaused;
+  showProgressBar(warming, targetObjects.length ? resolved.size / targetObjects.length * 100 : 0);
+  if (warming) scheduleLabelRender(all ? 10 : 80);
 }
 
 const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function getSpritePixels() {
-  if (labelDisplayMode !== "all") return 512;
-  return targetObjects.length > 2500 ? 160 : 256;
-}
-
 function getIconStyle() {
-  return JSON.stringify([styleRevision, labelDisplayMode, getSpritePixels(), geometryVersion]);
+  return JSON.stringify([styleRevision, geometryVersion]);
 }
 
 async function clearUncertainIcons() {
@@ -1120,17 +643,6 @@ async function clearUncertainIcons() {
 async function clearOwnedIcons(stillCurrent) {
   await clearUncertainIcons();
   if (stillCurrent()) await removeIcons([...activeLabels.values()], stillCurrent);
-}
-
-function encodeSprite(canvas, pixels = 512) {
-  if (pixels === canvas.width) return canvas.toDataURL("image/png");
-  const reduced = compactCanvas ||= document.createElement("canvas");
-  if (reduced.width !== pixels) reduced.width = pixels;
-  if (reduced.height !== pixels) reduced.height = pixels;
-  const ctx = reduced.getContext("2d");
-  ctx.clearRect(0, 0, pixels, pixels);
-  ctx.drawImage(canvas, 0, 0, pixels, pixels);
-  return reduced.toDataURL("image/png");
 }
 
 function showProgressBar(show, percent = 0) {
@@ -1149,48 +661,36 @@ function showProgressBar(show, percent = 0) {
   }
 }
 
-/**
- * Hiển thị / Ẩn nút Dừng tải
- */
-function showStopButton(show) {
-  const stopBtn = document.getElementById("btn-stop-labels");
-  const showBtn = document.getElementById("btn-show-labels");
-  const toggleBtn = document.getElementById("btn-toggle-labels");
-  const refreshBtn = document.getElementById("btn-refresh-labels");
-  if (stopBtn) stopBtn.style.display = show ? "inline-flex" : "none";
-  if (showBtn) {
-    showBtn.style.display = !labelsEnabled || paused ? "inline-flex" : "none";
-    setCommandText(showBtn, paused ? "Tiếp tục" : "Hiện nhãn");
-  }
-  if (toggleBtn) toggleBtn.hidden = !labelsEnabled;
-  if (refreshBtn) refreshBtn.disabled = !labelsEnabled;
+function syncPower() {
+  const button = document.getElementById("btn-toggle-labels");
+  button.disabled = !viewerRef;
+  button.setAttribute("aria-pressed", String(labelsEnabled));
+  setCommandText(button, labelsEnabled ? "Tắt nhãn" : "Bật nhãn");
+  document.getElementById("btn-refresh-labels").disabled = !labelsEnabled;
+  document.getElementById("btn-reset-3d-model").disabled = !viewerRef;
 }
 
-/**
- * Dừng quá trình tải nhãn
- */
-
-export function stopLabelLoading() {
-  paused = true;
-  showStopButton(false);
-  scheduleLabelRender(0);
-}
-
-export async function clearLabels() {
-  labelsEnabled = false;
-  paused = false;
+function invalidateScope() {
+  scopeDirty = true;
+  targetsDirty = true;
   labelEpoch++;
-  clearTimeout(autoApplyTimeout);
-  targetObjects = [];
-  targetIndex.clear();
+  if (labelsEnabled || rendering || activeLabels.size || document.getElementById("tab-labels").classList.contains("active")) scheduleLabelRender(0);
+}
+
+export function clearLabels() {
+  labelsEnabled = false;
+  loadingPaused = false;
+  labelEpoch++;
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
   resolved.clear();
   positioned.clear();
   pendingIcons.clear();
   renderFailures.clear();
-  focusedObject = null;
-  renderPreviewList();
-  showStopButton(false);
+  badgeCache.clear();
+  syncPower();
   showProgressBar(false);
+  updateUIState(0, activeLabels.size || rendering ? "Đang gỡ nhãn…" : null);
   scheduleLabelRender(0);
 }
 
@@ -1203,20 +703,25 @@ export async function resetModelView() {
   }
 }
 
-export async function toggleLabels() {
-  if (labelsEnabled) await clearLabels();
-  else await applyLabels();
+export function applyLabels() {
+  if (!viewerRef) return;
+  labelsEnabled = true;
+  loadingPaused = false;
+  document.getElementById("label-pause").textContent = "Tạm dừng";
+  document.getElementById("label-pause").hidden = true;
+  syncPower();
+  updateUIState(0, "Đang chuẩn bị nhãn…");
+  refreshLabels();
 }
 
-export async function applyLabels() {
-  if (!viewerRef) return;
-  autoOpened = true;
-  labelsEnabled = true;
-  paused = false;
+function refreshLabels() {
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  if (!labelsEnabled) return;
   targetsDirty = true;
   labelEpoch++;
-  showStopButton(true);
-  const style = JSON.stringify([currentLabelField, labelConfig]);
+  const { clickToSelect, zoomOnClick, ...appearance } = labelConfig;
+  const style = JSON.stringify([currentLabelField, appearance]);
   if (style !== styleRevision) {
     styleRevision = style;
     badgeCache.clear();
@@ -1379,473 +884,129 @@ function getFormattedLabelText(obj, field) {
   return { text: null, subText: null, isFallback: false };
 }
 
-/**
- * Tạo tooltip chi tiết khi hover chuột lên thẻ label
- */
+const sampleObject = {
+  id: 12, name: "Dầm biên B-12", ifcClass: "IfcBeam", profile: "HEA 300", material: "S355",
+  assemblyPos: "B-12", length: 6.2, weight: 547, area: 10.8, volume: 0.07,
+};
+
 function updateLivePreview() {
-  const sampleBadge = document.getElementById("label-preview-badge-sample");
-  const sampleIcon = document.getElementById("preview-sample-icon");
-  const sampleText = document.getElementById("preview-sample-text");
+  const canvas = document.getElementById("label-sample");
+  const selected = focusedObject && targetIndex.has(objectKey(focusedObject)) ? focusedObject : null;
+  const obj = selected || targetObjects[0]?.obj || sampleObject;
+  const content = getFormattedLabelText(obj, currentLabelField);
+  const category = classifyObjectCategory(obj);
+  document.getElementById("label-sample-source").textContent = obj === sampleObject ? "Cấu kiện mẫu" : obj.modelName || obj.name;
+  canvas.hidden = !content.text;
+  document.getElementById("label-sample-empty").hidden = Boolean(content.text);
+  if (!content.text) return;
+  const badge = measureBadge(content, CATEGORY_LABELS_VI[category], labelConfig);
+  canvas.setAttribute("aria-label", [content.text, badge.detail].filter(Boolean).join(" · "));
+  drawBadge(canvas, badge, labelConfig, CATEGORY_COLORS[category], true);
+}
 
-  if (!sampleBadge) return;
-
-  const iconSymbol = FIELD_ICONS[currentLabelField] || "🏷️";
-  let sampleMain = "BEAM [HSS400X400X16]";
-  let sampleSub = "STEEL/A572-GR.50";
-
-  switch (currentLabelField) {
-    case "smartName":
-      sampleMain = "BEAM [HSS400X400X16]";
-      sampleSub = "STEEL/A572-GR.50";
-      break;
-    case "ifcType":
-      sampleMain = "HSS400X400X16";
-      sampleSub = "STEEL/A572-GR.50";
-      break;
-    case "profile":
-      sampleMain = "HSS400X400X16";
-      sampleSub = "STEEL/A572-GR.50";
-      break;
-    case "material":
-      sampleMain = "STEEL/A572-GR.50";
-      sampleSub = "HSS400X400X16";
-      break;
-    case "name":
-      sampleMain = "BEAM #105";
-      sampleSub = "HSS400X400X16";
-      break;
-    case "assemblyName":
-      sampleMain = "B101";
-      sampleSub = "ASSEMBLY_B101";
-      break;
-    case "weight":
-      sampleMain = "1.45 tấn";
-      sampleSub = "BEAM [HSS400]";
-      break;
-    default: {
-      const fieldOpt = LABEL_FIELD_OPTIONS.find((o) => o.value === currentLabelField);
-      sampleMain = fieldOpt ? `Mẫu: ${fieldOpt.label.split(" ")[1] || "Cấu kiện"}` : "Mẫu Nhãn Cấu Kiện";
-      break;
-    }
+function syncStyleControls() {
+  for (const input of document.querySelectorAll("[data-style]")) {
+    const value = labelConfig[input.dataset.style];
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = String(value);
   }
+  document.getElementById("label-color-control").hidden = labelConfig.theme !== "custom";
+  document.getElementById("label-density-control").hidden = labelDisplayMode !== "adaptive";
+}
 
-  if (labelConfig.addCategoryPrefix) {
-    sampleMain = `[DẦM] ${sampleMain}`;
-  }
-
-  if (sampleIcon) {
-    sampleIcon.textContent = iconSymbol;
-    sampleIcon.style.display = labelConfig.showIcon ? "inline" : "none";
-  }
-
-  if (sampleText) {
-    if (labelConfig.badgeMode !== "pinMarker") {
-      sampleText.innerHTML = `<span style="font-weight:bold;">${escapeHtml(sampleMain)}</span><br><span style="font-size:0.8em;opacity:0.85;">${escapeHtml(sampleSub)}</span>`;
-    } else {
-      sampleText.textContent = sampleMain;
-    }
-  }
-
-  const effectiveColor = labelConfig.colorByCategory ? CATEGORY_COLORS.beam : labelConfig.bgColor;
-
-  sampleBadge.style.backgroundColor = hexToRgba(effectiveColor, labelConfig.opacity);
-  sampleBadge.style.color = labelConfig.textColor;
-  sampleBadge.style.fontSize = `${labelConfig.fontSize * labelConfig.scale}px`;
-  sampleBadge.style.borderRadius = `${labelConfig.borderRadius * labelConfig.scale}px`;
-
-  if (labelConfig.borderWidth > 0) {
-    sampleBadge.style.border = `${labelConfig.borderWidth * labelConfig.scale}px solid ${labelConfig.borderColor}`;
-  } else {
-    sampleBadge.style.border = "none";
-  }
-
-  if (labelConfig.hasShadow) {
-    sampleBadge.style.boxShadow = "0 4px 12px rgba(0,0,0,0.45)";
-  } else {
-    sampleBadge.style.boxShadow = "none";
+function styleChanged(render = true) {
+  try { window.localStorage.setItem(STYLE_KEY, JSON.stringify(labelConfig)); } catch {}
+  syncStyleControls();
+  updateLivePreview();
+  if (render && labelsEnabled) {
+    // Stop any old batch before the delayed redraw. The latest edit wins.
+    labelEpoch++;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refreshLabels, 150);
   }
 }
 
-/**
- * Gắn sự kiện bảng tùy biến màu sắc, kích thước
- */
-function bindCustomizationControls() {
-  // Accordion toggle
-  const accordionHeader = document.getElementById("label-custom-header");
-  const accordionBody = document.getElementById("label-custom-body");
-
-  if (accordionHeader && accordionBody) {
-    accordionHeader.addEventListener("click", () => {
-      const isExpanded = accordionBody.classList.toggle("open");
-      accordionHeader.setAttribute("aria-expanded", String(isExpanded));
-    });
-  }
-
-  // Color Presets
-  const presetContainer = document.getElementById("color-presets");
-  if (presetContainer) {
-    presetContainer.querySelectorAll(".color-dot").forEach((dot) => {
-      dot.addEventListener("click", () => {
-        presetContainer.querySelectorAll(".color-dot").forEach((d) => d.classList.remove("active"));
-        dot.classList.add("active");
-
-        const color = dot.dataset.color;
-        const textColor = dot.dataset.text || "#FFFFFF";
-
-        labelConfig.bgColor = color;
-        labelConfig.textColor = textColor;
-
-        const bgInput = document.getElementById("cfg-bg-color");
-        const bgHex = document.getElementById("cfg-bg-color-hex");
-        const textInput = document.getElementById("cfg-text-color");
-        const textHex = document.getElementById("cfg-text-color-hex");
-
-        if (bgInput) bgInput.value = color;
-        if (bgHex) bgHex.textContent = color;
-        if (textInput) textInput.value = textColor;
-        if (textHex) textHex.textContent = textColor;
-
-        updateLivePreview();
-        debounceAutoApply();
-      });
-    });
-  }
-
-  // Background Color
-  const bgInput = document.getElementById("cfg-bg-color");
-  const bgHex = document.getElementById("cfg-bg-color-hex");
-  if (bgInput) {
-    bgInput.addEventListener("input", (e) => {
-      labelConfig.bgColor = e.target.value;
-      if (bgHex) bgHex.textContent = e.target.value;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Text Color
-  const textInput = document.getElementById("cfg-text-color");
-  const textHex = document.getElementById("cfg-text-color-hex");
-  if (textInput) {
-    textInput.addEventListener("input", (e) => {
-      labelConfig.textColor = e.target.value;
-      if (textHex) textHex.textContent = e.target.value;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Border Color
-  const borderInput = document.getElementById("cfg-border-color");
-  const borderHex = document.getElementById("cfg-border-color-hex");
-  if (borderInput) {
-    borderInput.addEventListener("input", (e) => {
-      labelConfig.borderColor = e.target.value;
-      if (borderHex) borderHex.textContent = e.target.value;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Border Width
-  const borderWidthSelect = document.getElementById("cfg-border-width");
-  if (borderWidthSelect) {
-    borderWidthSelect.addEventListener("change", (e) => {
-      labelConfig.borderWidth = parseFloat(e.target.value) || 0;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Font Size Slider
-  const fontSizeSlider = document.getElementById("cfg-font-size");
-  const fontSizeVal = document.getElementById("cfg-font-size-val");
-  if (fontSizeSlider) {
-    fontSizeSlider.addEventListener("input", (e) => {
-      labelConfig.fontSize = parseInt(e.target.value, 10);
-      if (fontSizeVal) fontSizeVal.textContent = `${labelConfig.fontSize}px`;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Scale Slider
-  const scaleSlider = document.getElementById("cfg-scale");
-  const scaleVal = document.getElementById("cfg-scale-val");
-  if (scaleSlider) {
-    scaleSlider.addEventListener("input", (e) => {
-      labelConfig.scale = parseFloat(e.target.value) || 1.15;
-      if (scaleVal) scaleVal.textContent = `${labelConfig.scale.toFixed(2)}x`;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Z-Offset Select
-  const zOffsetSelect = document.getElementById("cfg-z-offset");
-  if (zOffsetSelect) {
-    zOffsetSelect.addEventListener("change", (e) => {
-      labelConfig.zOffset = parseFloat(e.target.value) || 0.0;
-      debounceAutoApply();
-    });
-  }
-
-  // Border Radius Select
-  const radiusSelect = document.getElementById("cfg-border-radius");
-  if (radiusSelect) {
-    radiusSelect.addEventListener("change", (e) => {
-      labelConfig.borderRadius = parseInt(e.target.value, 10) || 0;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Unit Scale Select
-  const unitScaleSelect = document.getElementById("cfg-unit-scale");
-  if (unitScaleSelect) {
-    unitScaleSelect.addEventListener("change", (e) => {
-      labelConfig.unitScale = e.target.value;
-      debounceAutoApply();
-    });
-  }
-
-  // Badge Mode Select
-  const badgeModeSelect = document.getElementById("cfg-badge-mode");
-  if (badgeModeSelect) {
-    badgeModeSelect.addEventListener("change", (e) => {
-      labelConfig.badgeMode = e.target.value;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Anchor Pos Select
-  const anchorPosSelect = document.getElementById("cfg-anchor-pos");
-  if (anchorPosSelect) {
-    anchorPosSelect.addEventListener("change", (e) => {
-      labelConfig.anchorPos = e.target.value;
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Color by Category
-  const colorByCatChk = document.getElementById("cfg-color-by-category");
-  if (colorByCatChk) {
-    colorByCatChk.addEventListener("change", (e) => {
-      labelConfig.colorByCategory = e.target.checked;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Category Prefix
-  const catPrefixChk = document.getElementById("cfg-category-prefix");
-  if (catPrefixChk) {
-    catPrefixChk.addEventListener("change", (e) => {
-      labelConfig.addCategoryPrefix = e.target.checked;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Click to Select
-  const clickToSelectChk = document.getElementById("cfg-click-to-select");
-  if (clickToSelectChk) {
-    clickToSelectChk.addEventListener("change", (e) => {
-      labelConfig.clickToSelect = e.target.checked;
-    });
-  }
-
-  // Checkbox Show Icon
-  const showIconChk = document.getElementById("cfg-show-icon");
-  if (showIconChk) {
-    showIconChk.addEventListener("change", (e) => {
-      labelConfig.showIcon = e.target.checked;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Shadow
-  const shadowChk = document.getElementById("cfg-has-shadow");
-  if (shadowChk) {
-    shadowChk.addEventListener("change", (e) => {
-      labelConfig.hasShadow = e.target.checked;
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Fallback to Name
-  const fallbackChk = document.getElementById("cfg-fallback-name");
-  if (fallbackChk) {
-    fallbackChk.addEventListener("change", (e) => {
-      labelConfig.fallbackToName = e.target.checked;
-      debounceAutoApply();
-    });
-  }
-
-  // Checkbox Zoom on Click
-  const zoomOnClickChk = document.getElementById("cfg-zoom-on-click");
-  if (zoomOnClickChk) {
-    zoomOnClickChk.addEventListener("change", (e) => {
-      labelConfig.zoomOnClick = e.target.checked;
-    });
-  }
-
-  // Reset to Defaults
-  const resetBtn = document.getElementById("btn-reset-label-style");
-  if (resetBtn) {
-    resetBtn.addEventListener("click", () => {
-      labelConfig = { ...DEFAULT_LABEL_CONFIG };
-
-      if (bgInput) bgInput.value = labelConfig.bgColor;
-      if (bgHex) bgHex.textContent = labelConfig.bgColor;
-      if (textInput) textInput.value = labelConfig.textColor;
-      if (textHex) textHex.textContent = labelConfig.textColor;
-      if (borderInput) borderInput.value = labelConfig.borderColor;
-      if (borderHex) borderHex.textContent = labelConfig.borderColor;
-      if (borderWidthSelect) borderWidthSelect.value = String(labelConfig.borderWidth);
-      if (fontSizeSlider) fontSizeSlider.value = String(labelConfig.fontSize);
-      if (fontSizeVal) fontSizeVal.textContent = `${labelConfig.fontSize}px`;
-      if (scaleSlider) scaleSlider.value = String(labelConfig.scale);
-      if (scaleVal) scaleVal.textContent = `${labelConfig.scale.toFixed(2)}x`;
-      if (zOffsetSelect) zOffsetSelect.value = String(labelConfig.zOffset);
-      if (radiusSelect) radiusSelect.value = String(labelConfig.borderRadius);
-      if (unitScaleSelect) unitScaleSelect.value = labelConfig.unitScale;
-      if (badgeModeSelect) badgeModeSelect.value = labelConfig.badgeMode;
-      if (anchorPosSelect) anchorPosSelect.value = labelConfig.anchorPos;
-      if (colorByCatChk) colorByCatChk.checked = labelConfig.colorByCategory;
-      if (catPrefixChk) catPrefixChk.checked = labelConfig.addCategoryPrefix;
-      if (clickToSelectChk) clickToSelectChk.checked = labelConfig.clickToSelect;
-      if (showIconChk) showIconChk.checked = labelConfig.showIcon;
-      if (shadowChk) shadowChk.checked = labelConfig.hasShadow;
-      if (fallbackChk) fallbackChk.checked = labelConfig.fallbackToName;
-      if (zoomOnClickChk) zoomOnClickChk.checked = labelConfig.zoomOnClick;
-
-      updateLivePreview();
-      debounceAutoApply();
-    });
-  }
-}
-
-// Hỗ trợ tự động cập nhật nhãn trên 3D sau khi kéo slider/đổi màu (debounce 400ms)
-let autoApplyTimeout = null;
-function debounceAutoApply() {
-  if (!labelsEnabled) return;
-  clearTimeout(autoApplyTimeout);
-  autoApplyTimeout = setTimeout(() => {
-    applyLabels();
-  }, 400);
-}
-
-/**
- * Gắn sự kiện UI chính (Buttons & Selects)
- */
-function bindUIControls() {
-  // Nút Hiện Labels
-  const showBtn = document.getElementById("btn-show-labels");
-  if (showBtn) {
-    showBtn.addEventListener("click", () => {
-      if (labelsEnabled && paused) {
-        paused = false;
-        scheduleLabelRender(0);
-      } else {
-        applyLabels();
-      }
-    });
-  }
-
-  // Nút Dừng Tải
-  const stopBtn = document.getElementById("btn-stop-labels");
-  if (stopBtn) {
-    stopBtn.addEventListener("click", () => stopLabelLoading());
-  }
-
-  // Nút Ẩn/Hiện Labels
-  const toggleBtn = document.getElementById("btn-toggle-labels");
-  if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => toggleLabels());
-  }
-
-  // Nút Refresh
-  const refreshBtn = document.getElementById("btn-refresh-labels");
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", () => {
-      geometryCache.clear();
-      geometryVersion++;
-      applyLabels();
-    });
-  }
-
-  // Nút Khôi phục 3D Model (Reset Model)
-  const reset3dBtn = document.getElementById("btn-reset-3d-model");
-  if (reset3dBtn) {
-    reset3dBtn.addEventListener("click", () => resetModelView());
-  }
-
-  // Dropdown chọn loại thuộc tính hiển thị
-  const fieldSelect = document.getElementById("label-field-select");
-  if (fieldSelect) {
-    fieldSelect.addEventListener("change", (e) => {
-      currentLabelField = e.target.value;
-      updateLivePreview();
-      if (labelsEnabled) {
-        applyLabels();
-      }
-    });
-  }
-
-  // Dropdown chọn phạm vi áp dụng (all, selected, visible)
-  const scopeSelect = document.getElementById("label-scope-select");
-  if (scopeSelect) {
-    scopeSelect.addEventListener("change", (e) => {
-      labelScope = e.target.value;
-      if (labelsEnabled) {
-        applyLabels();
-      }
-    });
-  }
-
-  // Dropdown chọn loại cấu kiện (Category Filter)
-  const categorySelect = document.getElementById("label-category-select");
-  if (categorySelect) {
-    categorySelect.addEventListener("change", (e) => {
-      labelCategory = e.target.value;
-      if (labelsEnabled) {
-        applyLabels();
-      }
-    });
-  }
-
-  const displayMode = document.getElementById("label-display-mode");
-  displayMode.addEventListener("change", () => {
-    labelDisplayMode = displayMode.value;
-    document.getElementById("label-density-control").hidden = labelDisplayMode === "all";
-    if (labelsEnabled) applyLabels();
+export function initLabelPanel() {
+  if (panelReady) return;
+  panelReady = true;
+  try { labelConfig = readStyle(JSON.parse(window.localStorage.getItem(STYLE_KEY))); } catch {}
+  const by = (id) => document.getElementById(id);
+  by("btn-toggle-labels").addEventListener("click", () => labelsEnabled ? clearLabels() : applyLabels());
+  by("label-pause").addEventListener("click", () => {
+    if (!labelsEnabled) return;
+    loadingPaused = !loadingPaused;
+    by("label-pause").textContent = loadingPaused ? "Tiếp tục" : "Tạm dừng";
+    scheduleLabelRender(0);
   });
-
-  // Giới hạn chỉ dùng ở chế độ Gọn theo góc nhìn.
-  const limitSelect = document.getElementById("label-limit-select");
-  if (limitSelect) {
-    limitSelect.addEventListener("change", (e) => {
-      labelLimit = Number(e.target.value) || 32;
-      if (labelsEnabled) {
-        applyLabels();
-      }
+  by("btn-refresh-labels").addEventListener("click", () => {
+    geometryCache.clear();
+    geometryVersion++;
+    refreshLabels();
+  });
+  by("label-retry").addEventListener("click", () => scheduleLabelRender(0));
+  by("btn-reset-3d-model").addEventListener("click", resetModelView);
+  function showSettings(open) {
+    by("label-settings-pane").hidden = !open;
+    by("label-list-pane").hidden = open;
+    by("label-settings-button").setAttribute("aria-pressed", String(open));
+    by("label-list-button").setAttribute("aria-pressed", String(!open));
+  }
+  by("label-settings-button").addEventListener("click", () => showSettings(true));
+  by("label-list-button").addEventListener("click", () => showSettings(false));
+  for (const input of document.querySelectorAll("[data-style]")) {
+    input.addEventListener(input.type === "color" ? "input" : "change", () => {
+      const key = input.dataset.style;
+      labelConfig[key] = input.type === "checkbox" ? input.checked :
+        typeof DEFAULT_STYLE[key] === "number" ? Number(input.value) : input.value;
+      styleChanged(key !== "clickToSelect" && key !== "zoomOnClick");
     });
   }
+  by("label-field-select").addEventListener("change", (event) => {
+    currentLabelField = event.target.value;
+    updateLivePreview();
+    renderPreviewList();
+    refreshLabels();
+  });
+  by("label-scope-select").addEventListener("change", (event) => {
+    labelScope = event.target.value;
+    invalidateScope();
+  });
+  by("label-category-select").addEventListener("change", (event) => {
+    labelCategory = event.target.value;
+    invalidateScope();
+  });
+  by("label-display-mode").addEventListener("change", (event) => {
+    labelDisplayMode = event.target.value;
+    syncStyleControls();
+    refreshLabels();
+  });
+  by("label-limit-select").value = String(labelLimit);
+  by("label-limit-select").addEventListener("change", (event) => {
+    labelLimit = Number(event.target.value);
+    if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
+  });
+  by("btn-reset-label-style").addEventListener("click", () => {
+    labelConfig = { ...DEFAULT_STYLE };
+    currentLabelField = by("label-field-select").value = "smartName";
+    labelDisplayMode = by("label-display-mode").value = "all";
+    labelCategory = by("label-category-select").value = "all";
+    labelLimit = 32;
+    by("label-limit-select").value = String(labelLimit);
+    styleChanged(false);
+    invalidateScope();
+    refreshLabels();
+  });
+  syncStyleControls();
+  syncPower();
+  updateLivePreview();
+  renderPreviewList();
 }
-
-/**
- * Cập nhật thanh trạng thái giao diện
- */
 
 function updateUIState(count = 0, message = null, total = 0) {
   document.getElementById("label-status-text").textContent = message ||
     (labelsEnabled ? count + " nhãn trên 3D" : "Nhãn 3D đang tắt");
-  document.getElementById("label-status-icon").textContent = labelsEnabled ? "●" : "○";
-  document.getElementById("label-stats-row").style.display = labelsEnabled ? "" : "none";
+  document.getElementById("label-run-summary").hidden = !labelsEnabled;
+  document.getElementById("label-retry").hidden = true;
   const format = (value) => value.toLocaleString("vi-VN");
   document.getElementById("label-count-display").textContent =
     format(count) + " nhãn 3D · " + format(resolved.size) + " / " + format(total) + " đã kiểm tra";
@@ -1857,8 +1018,6 @@ function updateUIState(count = 0, message = null, total = 0) {
   const coverage = document.getElementById("label-coverage-note");
   coverage.textContent = labelsEnabled ? notes.join(" · ") : "";
   coverage.hidden = !coverage.textContent;
-  document.getElementById("label-guide").style.display = labelsEnabled ? "none" : "";
-  document.getElementById("label-preview-container").style.display = labelsEnabled ? "" : "none";
 }
 
 function matchingPreviewObjects() {
@@ -1902,8 +1061,9 @@ function renderPreviewList() {
       '" data-label-index="' + targetIndex.get(key) + '" data-inspect-anchor="' + escapeHtml(key) + '" aria-pressed="' + active + '">' +
       renderComponentLabel(obj, title, { detail }) + '</button>';
   });
-  if (!matches.length && previewQuery) {
-    list.innerHTML = '<p class="label-preview-empty">Không tìm thấy đối tượng khớp.</p>';
+  if (!matches.length) {
+    const message = previewQuery ? "Không tìm thấy cấu kiện khớp." : "Chưa có cấu kiện trong phạm vi này.";
+    list.innerHTML = '<p class="label-preview-empty">' + message + "</p>";
   }
   window.dispatchEvent(new Event("panel-list-rendered"));
 }

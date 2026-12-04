@@ -11,8 +11,8 @@
   <meta http-equiv="Expires" content="0" />
   <title>DDC Statistics</title>
   <meta name="description" content="Trimble Connect Extension - DDC Statistics" />
-  <script type="module" crossorigin src="./assets/index-D_vcsitb.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-5IbR2ApT.css">
+  <script type="module" crossorigin src="./assets/index-CUD_-czX.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B8Qe1x9a.css">
 </head>
 
 <body>
@@ -232,49 +232,48 @@
     </section>
 
     <!-- Labels Tab -->
-    <div id="tab-labels" class="tab-content" role="tabpanel" aria-labelledby="tab-labels-btn">
-      <div class="view-heading">
-        <h2>Nhãn trên mô hình</h2>
-      </div>
-      <div class="action-bar command-strip" role="group" aria-label="Thao tác nhãn 3D">
-        <button id="btn-show-labels" class="action-btn button-label" type="button"><span data-icon="tag" aria-hidden="true"></span><span class="button-label-text">Hiện nhãn</span></button>
-        <button id="btn-stop-labels" class="action-btn button-isolate" type="button" style="display:none;"><span data-icon="pause" aria-hidden="true"></span>Tạm dừng</button>
-        <button id="btn-toggle-labels" class="action-btn button-label-secondary" type="button" hidden><span data-icon="eye-off" aria-hidden="true"></span>Ẩn nhãn</button>
-        <button id="btn-refresh-labels" class="action-btn" type="button" title="Đọc lại vị trí và cập nhật nhãn" disabled><span data-icon="refresh" aria-hidden="true"></span>Cập nhật nhãn</button>
-        <button id="btn-reset-3d-model" class="action-btn" type="button"><span data-icon="undo" aria-hidden="true"></span>Khôi phục góc nhìn</button>
-      </div>
-      <div class="toolbar-surface">
-        <!-- Label Controls -->
-        <div class="control-bar" id="labels-control-bar">
-          <div class="control-row">
-            <label for="label-display-mode" class="control-label">Chế độ nhãn</label>
-            <select id="label-display-mode">
-              <option value="all">Toàn phạm vi</option>
-              <option value="adaptive">Gọn theo góc nhìn</option>
-            </select>
+    <section id="tab-labels" class="tab-content" role="tabpanel" aria-labelledby="tab-labels-btn">
+      <header class="label-heading">
+        <div><h2>Nhãn trên mô hình</h2><p id="label-status-text" role="status">Nhãn 3D đang tắt</p><button id="label-retry" class="btn-subtle" type="button" hidden>Thử lại</button></div>
+        <button id="btn-toggle-labels" class="action-btn label-power" type="button" aria-pressed="false" disabled>
+          <span class="label-switch" aria-hidden="true"></span><span class="button-label-text">Bật nhãn</span>
+        </button>
+      </header>
+      <figure class="label-stage">
+        <figcaption><strong>Xem trước</strong><span id="label-sample-source">Cấu kiện mẫu</span></figcaption>
+        <div class="label-stage-art"><canvas id="label-sample" role="img"></canvas><p id="label-sample-empty" hidden>Trường đã chọn chưa có dữ liệu.</p></div>
+      </figure>
+      <div class="label-workspace card">
+        <div class="label-views" role="group" aria-label="Nội dung Nhãn 3D">
+          <button id="label-list-button" type="button" aria-controls="label-list-pane" aria-pressed="true"><span data-icon="layers"></span>Cấu kiện <span id="label-preview-count" class="label-preview-badge">0</span></button>
+          <button id="label-settings-button" type="button" aria-controls="label-settings-pane" aria-pressed="false"><span data-icon="sliders"></span>Thiết lập</button>
+        </div>
+        <section id="label-list-pane" aria-label="Danh sách cấu kiện">
+          <div class="label-list-tools">
+            <label class="label-field">Phạm vi<select id="label-scope-select"><option value="all">Toàn dự án</option><option value="selected">Đã chọn</option><option value="filtered">Kết quả lọc</option><option value="visible">Đang hiển thị</option></select></label>
+            <label class="label-field">Tìm cấu kiện<input type="search" id="label-preview-search" placeholder="Tên, mã, mô hình…" autocomplete="off"></label>
           </div>
-          <div class="control-row">
-            <label for="label-scope-select" class="control-label">Phạm vi</label>
-            <select id="label-scope-select">
-              <option value="all">Toàn dự án</option>
-              <option value="selected">Đã chọn</option>
-              <option value="filtered">Đã lọc</option>
-              <option value="visible">Đang hiển thị trong Viewer</option>
-            </select>
+          <div id="label-run-summary" hidden>
+            <div class="label-run-line"><span id="label-count-display"></span><button id="label-pause" class="btn-subtle" type="button" hidden>Tạm dừng</button></div>
+            <div id="label-progress-container" class="label-progress-wrapper" role="progressbar" aria-label="Tiến độ gắn nhãn" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="display:none"><div id="label-progress-fill" class="label-progress-fill"></div></div>
+            <p id="label-coverage-note" hidden></p>
           </div>
-          <!-- Collapsible Customization Section -->
-          <div class="label-custom-accordion" id="label-custom-accordion">
-            <button type="button" class="label-custom-header" id="label-custom-header" aria-expanded="false" aria-controls="label-custom-body">
-              <span class="label-custom-title"><span data-icon="sliders" aria-hidden="true"></span> Cài đặt nhãn</span>
-              <span class="label-custom-toggle-icon" data-icon="chevron" aria-hidden="true"></span>
-            </button>
-
-            <div class="label-custom-body" id="label-custom-body">
-              <div class="label-advanced-controls">
-                <div class="control-row">
-                  <label for="label-field-select" class="control-label">Nội dung nhãn</label>
-                  <select id="label-field-select">
-                    <option value="smartName" selected>Tên + thông tin</option>
+          <div id="label-preview-list" class="label-preview-list" tabindex="0" aria-label="Cấu kiện trong phạm vi nhãn"></div>
+        </section>
+        <section id="label-settings-pane" aria-label="Thiết lập nhãn" hidden>
+          <fieldset><legend>Kiểu nhãn</legend>
+            <div class="label-grid">
+              <label class="label-field">Cỡ chữ<select id="cfg-fontSize" data-style="fontSize"><option value="16">16 · Vừa</option><option value="20">20 · Lớn</option><option value="24">24 · Rất lớn</option><option value="28">28 · Cực lớn</option></select></label>
+              <label class="label-field">Màu nhãn<select id="cfg-theme" data-style="theme"><option value="dark">Nền tối</option><option value="light">Nền sáng</option><option value="category">Theo loại</option><option value="custom">Tự chọn</option></select></label>
+              <label class="label-field label-color" id="label-color-control" hidden>Màu nền<input id="cfg-bgColor" data-style="bgColor" type="color"></label>
+              <label class="label-field">Kiểu gắn<select id="cfg-shape" data-style="shape"><option value="leader">Có chân dẫn</option><option value="center">Ngay điểm neo</option></select></label>
+              <label class="label-field">Bố trí<select id="label-display-mode"><option value="all">Toàn bộ nhãn</option><option value="adaptive">Theo góc nhìn</option></select></label>
+              <div id="label-density-control" hidden><label class="label-field">Tối đa trong góc nhìn<select id="label-limit-select"><option value="16">16 nhãn</option><option value="32">32 nhãn</option><option value="48">48 nhãn</option></select></label></div>
+            </div>
+          </fieldset>
+          <fieldset><legend>Nội dung</legend><div class="label-grid">
+            <label class="label-field">Thông tin chính<select id="label-field-select">
+                    <option value="smartName" selected>Tên cấu kiện</option>
                     <option value="ifcType">IFC Type / Tiết diện chung (Beam / Member / Column Type)</option>
                     <option value="ifcBeamType">Ifc Beam Type (Dầm)</option>
                     <option value="ifcMemberType">Ifc Member Type (Thanh kết cấu)</option>
@@ -292,6 +291,7 @@
                     <option value="ifcClass">IFC Class</option>
                     <option value="weight">Khối lượng (kg / tấn)</option>
                     <option value="volume">Thể tích (m³)</option>
+                    <option value="area">Diện tích (m²)</option>
                     <option value="length">Chiều dài (mm)</option>
                     <option value="type">Object Type</option>
                     <option value="modelName">File IFC / Model Name</option>
@@ -300,245 +300,27 @@
                     <option value="level">Tầng / Level</option>
                     <option value="description">Mô tả</option>
                     <option value="tag">Tag</option>
-                  </select>
-                </div>
-                <div class="control-row">
-                  <label for="label-category-select" class="control-label">Loại đối tượng</label>
-                  <select id="label-category-select">
-                    <option value="all" selected>Tất cả đối tượng</option>
-                    <option value="structural">Khung kết cấu chính (Dầm, Cột, Member, Giằng)</option>
-                    <option value="beam">Chỉ Dầm (Beams)</option>
-                    <option value="column">Chỉ Cột (Columns)</option>
-                    <option value="plate">Chỉ Bản mã / Tấm liên kết (Plates)</option>
-                    <option value="fastener">Chỉ Bu-lông &amp; Phụ kiện</option>
-                    <option value="assembly">Assembly</option>
-                    <option value="wall">Tường</option>
-                    <option value="slab">Sàn và mái</option>
-                    <option value="opening">Cửa và lỗ mở</option>
-                    <option value="mep">MEP</option>
-                    <option value="rebar">Cốt thép</option>
-                    <option value="space">Không gian và khu vực</option>
-                    <option value="other">Loại khác</option>
-                  </select>
-                </div>
-                <div class="control-row" id="label-density-control" hidden>
-                  <label for="label-limit-select" class="control-label">Giới hạn nhãn gọn</label>
-                  <select id="label-limit-select">
-                    <option value="16">16</option>
-                    <option value="32" selected>32</option>
-                    <option value="48">48</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Live Preview of Label -->
-              <div class="label-live-preview-box">
-                <span class="preview-label-title">Xem trước mẫu nhãn:</span>
-                <div class="preview-badge-wrapper">
-                  <div id="label-preview-badge-sample" class="label-preview-badge-sample">
-                    <span id="preview-sample-icon">🏷️</span>
-                    <span id="preview-sample-text">Mẫu Nhãn Cấu Kiện</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Color Presets -->
-              <div class="config-row">
-                <span class="config-label">Màu nhanh:</span>
-                <div class="color-presets" id="color-presets">
-                  <button type="button" class="color-dot active" data-color="#2563EB" style="background:#2563EB;" title="Xanh dương"></button>
-                  <button type="button" class="color-dot" data-color="#7C3AED" style="background:#7C3AED;" title="Tím"></button>
-                  <button type="button" class="color-dot" data-color="#059669" style="background:#059669;" title="Xanh ngọc"></button>
-                  <button type="button" class="color-dot" data-color="#D97706" style="background:#D97706;" title="Hổ phách"></button>
-                  <button type="button" class="color-dot" data-color="#DC2626" style="background:#DC2626;" title="Đỏ"></button>
-                  <button type="button" class="color-dot" data-color="#0F172A" style="background:#0F172A; border:1px solid #475569;" title="Đen tối"></button>
-                  <button type="button" class="color-dot" data-color="#FFFFFF" data-text="#0F172A" style="background:#FFFFFF;" title="Trắng sáng"></button>
-                </div>
-              </div>
-
-              <!-- Detailed Color Pickers -->
-              <div class="config-grid-2">
-                <div class="config-item">
-                  <label for="cfg-bg-color" class="config-sublabel">Màu nền:</label>
-                  <div class="color-input-wrapper">
-                    <input type="color" id="cfg-bg-color" value="#2563EB" />
-                    <span class="color-hex" id="cfg-bg-color-hex">#2563EB</span>
-                  </div>
-                </div>
-                <div class="config-item">
-                  <label for="cfg-text-color" class="config-sublabel">Màu chữ:</label>
-                  <div class="color-input-wrapper">
-                    <input type="color" id="cfg-text-color" value="#FFFFFF" />
-                    <span class="color-hex" id="cfg-text-color-hex">#FFFFFF</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="config-grid-2">
-                <div class="config-item">
-                  <label for="cfg-border-color" class="config-sublabel">Màu viền:</label>
-                  <div class="color-input-wrapper">
-                    <input type="color" id="cfg-border-color" value="#FFFFFF" />
-                    <span class="color-hex" id="cfg-border-color-hex">#FFFFFF</span>
-                  </div>
-                </div>
-                <div class="config-item">
-                  <label for="cfg-border-width" class="config-sublabel">Độ dày viền:</label>
-                  <select id="cfg-border-width">
-                    <option value="0">Không viền</option>
-                    <option value="1">1px (Mảnh)</option>
-                    <option value="1.5" selected>1.5px (Vừa)</option>
-                    <option value="2.5">2.5px (Đậm)</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Sliders: Font size & Scale -->
-              <div class="config-row-slider">
-                <div class="slider-header">
-                  <label for="cfg-font-size" class="config-label">Cỡ chữ</label>
-                  <span class="slider-val" id="cfg-font-size-val">16px</span>
-                </div>
-                <input type="range" id="cfg-font-size" min="11" max="28" step="1" value="16" class="config-slider" />
-              </div>
-
-              <div class="config-row-slider">
-                <div class="slider-header">
-                  <label for="cfg-scale" class="config-label">Tỷ lệ hiển thị</label>
-                  <span class="slider-val" id="cfg-scale-val">1.15x</span>
-                </div>
-                <input type="range" id="cfg-scale" min="0.7" max="2.5" step="0.05" value="1.15" class="config-slider" />
-              </div>
-
-              <!-- Z-Offset & Border Radius -->
-              <div class="config-grid-2">
-                <div class="config-item">
-                  <label for="cfg-z-offset" class="config-sublabel">Độ cao chân kim / nhô:</label>
-                  <select id="cfg-z-offset">
-                    <option value="0.0" selected>Sát bề mặt (0cm - Chuẩn)</option>
-                    <option value="0.05">Cách 5cm (+5cm)</option>
-                    <option value="0.15">Cách 15cm (+15cm)</option>
-                    <option value="0.35">Cách 35cm (+35cm)</option>
-                    <option value="0.70">Rất cao (+70cm)</option>
-                  </select>
-                </div>
-                <div class="config-item">
-                  <label for="cfg-border-radius" class="config-sublabel">Bo góc:</label>
-                  <select id="cfg-border-radius">
-                    <option value="0">Vuông vức</option>
-                    <option value="4">Bo nhẹ (4px)</option>
-                    <option value="8" selected>Bo vừa (8px)</option>
-                    <option value="16">Tròn Pill (16px)</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Style Mode & Anchor Placement -->
-              <div class="config-grid-2">
-                <div class="config-item">
-                  <label for="cfg-badge-mode" class="config-sublabel">Kiểu hiển thị 3D:</label>
-                  <select id="cfg-badge-mode">
-                    <option value="anchorLeader" selected>📍 Thẻ có chân kim bám dính (BIM Leader)</option>
-                    <option value="canvasBadge">🏷️ Thẻ chữ nổi bật (Pill Badge)</option>
-                    <option value="card2Line">🔖 Thẻ 2 dòng BIM (Tên + Tiết diện)</option>
-                    <option value="centroidBadge">🎯 Thẻ bám tâm 3D cấu kiện (Centroid)</option>
-                    <option value="pinMarker">📍 Ghim Pin 3D</option>
-                  </select>
-                </div>
-                <div class="config-item">
-                  <label for="cfg-anchor-pos" class="config-sublabel">Vị trí bám nhãn:</label>
-                  <select id="cfg-anchor-pos">
-                    <option value="topSurface" selected>Đỉnh bề mặt (Top Surface)</option>
-                    <option value="centroid">Tâm 3D cấu kiện (Centroid)</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Coordinate Units -->
-              <div class="config-item" style="margin-top:6px;">
-                <label for="cfg-unit-scale" class="config-sublabel">Hệ đơn vị tọa độ:</label>
-                <select id="cfg-unit-scale">
-                  <option value="auto" selected>⚡ Tự động nhận diện (Khuyên dùng)</option>
-                  <option value="mm">Milimét (mm → m, chia 1000)</option>
-                  <option value="m">Mét (m, nguyên bản 1:1)</option>
-                </select>
-              </div>
-
-              <!-- Options Checkboxes -->
-              <div class="config-checkboxes">
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-color-by-category" checked />
-                  <span>🎨 Tô màu theo loại (Dầm: Xanh, Cột: Lục, Tấm: Cam)</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-category-prefix" checked />
-                  <span>Thêm loại cấu kiện vào đầu nhãn</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-click-to-select" checked />
-                  <span>Chọn cấu kiện khi bấm nhãn trong Viewer</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-show-icon" checked />
-                  <span>Hiện biểu tượng trên nhãn</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-has-shadow" checked />
-                  <span>Đổ bóng 3D nổi bật</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-fallback-name" checked />
-                  <span>Dùng Tên nếu trường trống</span>
-                </label>
-                <label class="config-chk-label">
-                  <input type="checkbox" id="cfg-zoom-on-click" checked />
-                  <span>Zoom camera vào cấu kiện khi nhấp thẻ</span>
-                </label>
-              </div>
-
-              <div class="config-actions">
-                <button type="button" id="btn-reset-label-style" class="btn-subtle" title="Khôi phục cài đặt mặc định">
-                  <span data-icon="undo" aria-hidden="true"></span> Mặc định
-                </button>
-              </div>
-            </div>
+                  </select></label>
+            <label class="label-field">Loại cấu kiện<select id="label-category-select"><option value="all">Tất cả</option><option value="structural">Khung kết cấu chính</option><option value="beam">Dầm</option><option value="column">Cột</option><option value="member">Thanh kết cấu</option><option value="plate">Bản mã</option><option value="fastener">Bu-lông và phụ kiện</option><option value="assembly">Assembly</option><option value="wall">Tường</option><option value="slab">Sàn và mái</option><option value="opening">Cửa và lỗ mở</option><option value="mep">MEP</option><option value="rebar">Cốt thép</option><option value="space">Không gian</option><option value="other">Loại khác</option></select></label>
+            <label class="label-check"><input id="cfg-showDetails" type="checkbox" data-style="showDetails"><span>Thêm dòng thông tin phụ</span></label>
+            <label class="label-check"><input id="cfg-addCategoryPrefix" type="checkbox" data-style="addCategoryPrefix"><span>Thêm loại trước tên</span></label>
+            <label class="label-check"><input id="cfg-fallbackToName" type="checkbox" data-style="fallbackToName"><span>Dùng tên khi thiếu thuộc tính</span></label>
+          </div></fieldset>
+          <details class="label-advanced"><summary>Vị trí và thao tác</summary><div class="label-grid">
+            <label class="label-field">Điểm neo<select id="cfg-anchorPos" data-style="anchorPos"><option value="topSurface">Mặt trên</option><option value="centroid">Tâm cấu kiện</option></select></label>
+            <label class="label-field">Độ nâng<select id="cfg-zOffset" data-style="zOffset"><option value="0">0 m</option><option value="0.25">0,25 m</option><option value="0.5">0,5 m</option><option value="1">1 m</option></select></label>
+            <label class="label-field">Đơn vị tọa độ nguồn<select id="cfg-unitScale" data-style="unitScale"><option value="m">Mét (Viewer)</option><option value="mm">Milimét</option></select></label>
+            <label class="label-check"><input id="cfg-clickToSelect" type="checkbox" data-style="clickToSelect"><span>Bấm nhãn để chọn cấu kiện</span></label>
+            <label class="label-check"><input id="cfg-zoomOnClick" type="checkbox" data-style="zoomOnClick"><span>Phóng tới cấu kiện khi chọn nhãn</span></label>
+          </div></details>
+          <div class="label-maintenance">
+            <button id="btn-reset-label-style" type="button" class="btn-subtle"><span data-icon="undo"></span>Mặc định</button>
+            <button id="btn-refresh-labels" type="button" class="btn-subtle" disabled><span data-icon="refresh"></span>Đọc lại vị trí</button>
+            <button id="btn-reset-3d-model" type="button" class="btn-subtle" disabled><span data-icon="target"></span>Khôi phục góc nhìn</button>
           </div>
-        </div>
-
+        </section>
       </div>
-
-      <!-- Label Status & Info -->
-      <div class="card flex-1 label-info-card">
-        <div class="label-status-bar" id="label-status-bar">
-          <div class="label-status-row" role="status">
-            <span class="label-status-icon" id="label-status-icon">⭕</span>
-            <span class="label-status-text" id="label-status-text">Đang chờ mô hình</span>
-          </div>
-          <div id="label-progress-container" class="label-progress-wrapper" role="progressbar" aria-label="Tiến độ kiểm tra nhãn" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="display:none;">
-            <div id="label-progress-fill" class="label-progress-fill"></div>
-          </div>
-          <div class="label-status-row label-stats" id="label-stats-row" style="display:none">
-            <span id="label-count-display">0 nhãn</span>
-          </div>
-          <p id="label-coverage-note" hidden></p>
-        </div>
-
-        <p class="label-guide" id="label-guide">Nhãn đang tắt. Bấm Hiện nhãn để gắn thông tin lên mô hình.</p>
-
-        <!-- Label List Preview -->
-        <div class="label-preview-container" id="label-preview-container" style="display:none">
-          <div class="label-preview-header">
-            <span>Đối tượng trong phạm vi nhãn</span>
-            <span id="label-preview-count" class="label-preview-badge">0</span>
-          </div>
-          <div class="label-preview-search">
-            <input type="search" id="label-preview-search" aria-label="Tìm đối tượng trong danh sách nhãn" placeholder="Tìm tên, mã hoặc mô hình…" autocomplete="off" />
-          </div>
-          <div class="label-preview-list" id="label-preview-list" tabindex="0" aria-label="Danh sách đối tượng có nhãn">
-          </div>
-        </div>
-      </div>
-    </div>
+    </section>
     </div>
     <aside id="inspector-dock" aria-label="Thông tin cấu kiện" hidden></aside>
     <aside id="inspector-overlay" aria-label="Thông tin cấu kiện" hidden></aside>
