@@ -268,6 +268,9 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     openTab();
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.deepEqual([...icons.values()], [systemIcon], "opening and editing only updates the panel");
+    const displayMode = document.getElementById("label-display-mode");
+    displayMode.value = "all";
+    displayMode.dispatchEvent(new Event("change"));
     power.dispatchEvent(new Event("click"));
     await until(() => document.getElementById("label-status-text").textContent === "Đã xử lý toàn bộ phạm vi nhãn.");
     assert.equal(icons.size, modelSize * 2, "319 objects plus an unrelated icon");
@@ -275,7 +278,6 @@ test("workspace scan inventories both models, retries missing IDs and keeps asse
     assert.equal(cameraRequests, 0, "full mode does not depend on camera data");
     assert.equal(new Set([...icons.values()].filter((icon) => icon.position).map((icon) => icon.position.x)).size, modelSize * 2 - 1);
     assert.equal(document.getElementById("label-coverage-note").textContent, "1 chưa có vị trí 3D");
-    const displayMode = document.getElementById("label-display-mode");
     displayMode.value = "adaptive";
     displayMode.dispatchEvent(new Event("change"));
     await until(() => document.getElementById("label-status-text").textContent.includes("tập nhãn ưu tiên"));

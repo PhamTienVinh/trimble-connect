@@ -1,7 +1,7 @@
 // Dimensions below are logical screen pixels. The Viewer gets a square image
 // centered on its anchor, while the settings panel shows the painted region.
 export const DEFAULT_STYLE = Object.freeze({
-  fontSize: 20, theme: "dark", bgColor: "#194c68", shape: "leader",
+  renderer: "native", fontSize: 20, theme: "dark", bgColor: "#194c68", shape: "leader",
   showDetails: false, addCategoryPrefix: false, fallbackToName: true,
   anchorPos: "topSurface", zOffset: 0, unitScale: "m", clickToSelect: true, zoomOnClick: true,
 });
@@ -13,6 +13,7 @@ export function readStyle(stored) {
     if (typeof stored[key] === "boolean") style[key] = stored[key];
   }
   const options = {
+    renderer: ["native", "badge"],
     fontSize: [16, 20, 24, 28], theme: ["dark", "light", "category", "custom"],
     shape: ["leader", "center"], anchorPos: ["topSurface", "centroid"],
     zOffset: [0, 0.25, 0.5, 1], unitScale: ["m", "mm"],

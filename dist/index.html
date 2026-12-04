@@ -11,8 +11,8 @@
   <meta http-equiv="Expires" content="0" />
   <title>DDC Statistics</title>
   <meta name="description" content="Trimble Connect Extension - DDC Statistics" />
-  <script type="module" crossorigin src="./assets/index-CUD_-czX.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-B8Qe1x9a.css">
+  <script type="module" crossorigin src="./assets/index-OkfOV9u2.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B5szt42j.css">
 </head>
 
 <body>
@@ -240,8 +240,8 @@
         </button>
       </header>
       <figure class="label-stage">
-        <figcaption><strong>Xem trước</strong><span id="label-sample-source">Cấu kiện mẫu</span></figcaption>
-        <div class="label-stage-art"><canvas id="label-sample" role="img"></canvas><p id="label-sample-empty" hidden>Trường đã chọn chưa có dữ liệu.</p></div>
+        <figcaption><strong id="label-preview-title">Nội dung nhãn</strong><span id="label-sample-source">Cấu kiện mẫu</span></figcaption>
+        <div class="label-stage-art"><canvas id="label-sample" role="img"></canvas><span id="label-native-sample" hidden></span><p id="label-sample-empty" hidden>Trường đã chọn chưa có dữ liệu.</p></div>
       </figure>
       <div class="label-workspace card">
         <div class="label-views" role="group" aria-label="Nội dung Nhãn 3D">
@@ -262,12 +262,14 @@
         </section>
         <section id="label-settings-pane" aria-label="Thiết lập nhãn" hidden>
           <fieldset><legend>Kiểu nhãn</legend>
+            <p id="label-render-note">Viewer vẽ chữ và đặt cỡ chữ. Để chọn cấu kiện, bấm tên trong danh sách.</p>
             <div class="label-grid">
+              <label class="label-field">Cách hiển thị<select id="cfg-renderer" data-style="renderer"><option value="native">Chữ trực tiếp</option><option value="badge">Thẻ tùy chỉnh</option></select></label>
               <label class="label-field">Cỡ chữ<select id="cfg-fontSize" data-style="fontSize"><option value="16">16 · Vừa</option><option value="20">20 · Lớn</option><option value="24">24 · Rất lớn</option><option value="28">28 · Cực lớn</option></select></label>
               <label class="label-field">Màu nhãn<select id="cfg-theme" data-style="theme"><option value="dark">Nền tối</option><option value="light">Nền sáng</option><option value="category">Theo loại</option><option value="custom">Tự chọn</option></select></label>
-              <label class="label-field label-color" id="label-color-control" hidden>Màu nền<input id="cfg-bgColor" data-style="bgColor" type="color"></label>
+              <label class="label-field label-color" id="label-color-control" hidden><span id="label-custom-color-title">Màu chữ</span><input id="cfg-bgColor" data-style="bgColor" type="color"></label>
               <label class="label-field">Kiểu gắn<select id="cfg-shape" data-style="shape"><option value="leader">Có chân dẫn</option><option value="center">Ngay điểm neo</option></select></label>
-              <label class="label-field">Bố trí<select id="label-display-mode"><option value="all">Toàn bộ nhãn</option><option value="adaptive">Theo góc nhìn</option></select></label>
+              <label class="label-field">Bố trí<select id="label-display-mode"><option value="adaptive">Theo góc nhìn</option><option value="all">Toàn bộ nhãn</option></select></label>
               <div id="label-density-control" hidden><label class="label-field">Tối đa trong góc nhìn<select id="label-limit-select"><option value="16">16 nhãn</option><option value="32">32 nhãn</option><option value="48">48 nhãn</option></select></label></div>
             </div>
           </fieldset>

@@ -13,19 +13,21 @@ import { buildFieldCatalog, normalizeSearchText, objectKey, readField } from "./
 import { makeProjector, placeLabels } from "./labelLayout.js";
 import { resolveLabelGeometry } from "./labelGeometry.js";
 import { renderScrollBlocks } from "./scrollBlocks.js";
-import { DEFAULT_STYLE, readStyle, measureBadge, drawBadge } from "./labelBadge.js";
+import { DEFAULT_STYLE, readStyle, measureBadge, drawBadge, inkFor } from "./labelBadge.js";
+import { NativeLabels, nativeCaption } from "./nativeLabels.js";
 import { setCommandText } from "./panelIcons.js";
 import { renderComponentLabel } from "./componentLabel.js";
 
 
 let viewerRef = null;
+let nativeLayer = null;
 let labelsEnabled = false;
 let loadingPaused = false;
 let currentLabelField = "smartName";
 let labelScope = "all";
 let labelCategory = "all";
 let labelLimit = 32;
-let labelDisplayMode = "all";
+let labelDisplayMode = "adaptive";
 let geometryVersion = 0;
 let spriteCanvas;
 let panelReady = false;
@@ -41,10 +43,12 @@ let counts = { noPosition: 0, noField: 0, unavailable: 0 };
 let labelEpoch = 0;
 let styleRevision = "";
 let camera = null;
+let cameraRequested = false;
 
 let targetsDirty = true;
 let renderTimer = null;
 let rendering = false;
+let renderError = false;
 let renderAgain = false;
 let previewQuery = "";
 
@@ -219,7 +223,12 @@ const CATEGORY_PRIORITY = {
 
 export function initLabelManager(api, viewer) {
   viewerRef = viewer;
+  const markup = api?.markup;
+  if (typeof markup?.addTextMarkup === "function" && typeof markup?.removeMarkups === "function" &&
+      typeof markup?.getTextMarkups === "function") nativeLayer = new NativeLabels(markup);
   initLabelPanel();
+  syncStyleControls();
+  updateLivePreview();
   syncPower();
   window.addEventListener("tab-changed", ({ detail }) => {
     if (detail !== "labels") return;
@@ -293,6 +302,7 @@ export function initLabelManager(api, viewer) {
     if (labelScope === "visible") invalidateScope();
   });
   onEvent("viewer.onIconPicked", handleIconPicked);
+  onEvent("extension.closing", clearLabels);
 
   invalidateScope();
 }
@@ -335,11 +345,15 @@ function scheduleLabelRender(delay = 100) {
       return;
     }
     rendering = true;
+    const epoch = labelEpoch;
     reconcileLabels().catch((error) => {
+      if (epoch !== labelEpoch) return;
       console.warn("[LabelManager] Could not update icons", error);
+      renderError = true;
       showProgressBar(false);
-      updateUIState(activeLabels.size, labelsEnabled ? "Chưa cập nhật được nhãn. Hãy bấm Đọc lại vị trí." : "Viewer chưa đồng bộ. Bấm Thử lại để cập nhật.", targetObjects.length);
-      if (!labelsEnabled) document.getElementById("label-retry").hidden = false;
+      const message = labelsEnabled && useNative() ? "Viewer chưa cập nhật được chữ. Bấm Thử lại hoặc chọn Thẻ tùy chỉnh." : "Viewer chưa đồng bộ. Bấm Thử lại để cập nhật.";
+      updateUIState(activeLabels.size, message, targetObjects.length);
+      document.getElementById("label-retry").hidden = false;
     }).finally(() => {
       rendering = false;
       if (renderAgain) {
@@ -401,34 +415,69 @@ function priorityEntries() {
 
 function forgetIcon(entry) {
   activeLabels.delete(entry.key);
-  activeByIconId.delete(entry.icon.id);
+  if (entry.icon) activeByIconId.delete(entry.icon.id);
 }
 
 async function removeIcons(entries, stillCurrent) {
-  for (let start = 0; start < entries.length && stillCurrent(); start += 96) {
-    const batch = entries.slice(start, start + 96);
-    await viewerRef.removeIcon(batch.map(({ icon }) => icon));
+  if (!stillCurrent() || !entries.length) return;
+  const markups = entries.filter(entry => entry.markupId !== undefined);
+  if (markups.length) {
+    await nativeLayer.remove(markups.map(entry => entry.markupId));
+    markups.forEach(forgetIcon);
+  }
+  const icons = entries.filter(entry => entry.icon);
+  for (let start = 0; start < icons.length && stillCurrent(); start += 96) {
+    const batch = icons.slice(start, start + 96);
+    await viewerRef.removeIcon(batch.map(entry => entry.icon));
     batch.forEach(forgetIcon);
     await yieldFrame();
   }
 }
 
-function makeIcon(entry, revision) {
+async function makeIcon(entry, revision) {
   const { category, badge } = entry;
   const imageKey = JSON.stringify([labelConfig.theme === "category" ? category : "", badge.lines, badge.detail]);
   let path = badgeCache.get(imageKey);
   if (!path) {
     spriteCanvas ||= document.createElement("canvas");
     drawBadge(spriteCanvas, badge, labelConfig, CATEGORY_COLORS[category]);
-    path = spriteCanvas.toDataURL("image/png");
+    const canvas = spriteCanvas;
+    // toBlob takes a snapshot before returning, so the canvas is reusable while
+    // the browser encodes the PNG. A data URL can cross the Viewer iframe origin.
+    path = typeof canvas.toBlob === "function" ? new Promise((resolve, reject) => {
+      canvas.toBlob(blob => {
+        if (!blob) { reject(new Error("Không thể tạo ảnh nhãn")); return; }
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      }, "image/png");
+    }) : canvas.toDataURL("image/png");
     if (badgeCache.size >= 384) badgeCache.delete(badgeCache.keys().next().value);
     badgeCache.set(imageKey, path);
   }
-  const icon = { id: nextIconId++, iconPath: path, size: badge.side, position: entry.position };
+  let iconPath;
+  try { iconPath = await path; } catch (error) {
+    if (badgeCache.get(imageKey) === path) badgeCache.delete(imageKey);
+    throw error;
+  }
+  const icon = { id: nextIconId++, iconPath, size: badge.side, position: entry.position };
   return { key: entry.key, obj: entry.obj, icon, revision };
 }
 
 async function addIcons(entries, revision, stillCurrent) {
+  if (useNative()) {
+    const fresh = entries.filter(({ key }) => !activeLabels.has(key) && !renderFailures.has(key));
+    for (let start = 0; start < fresh.length && stillCurrent() && !loadingPaused; start += 48) {
+      const batch = fresh.slice(start, start + 48);
+      const added = await nativeLayer.add(batch, revision, nativeColor, stillCurrent);
+      for (const item of added) activeLabels.set(item.key, item);
+      for (const item of batch) if (!activeLabels.has(item.key)) renderFailures.add(item.key);
+      await nativeLayer.reconcilePending();
+      await yieldFrame();
+    }
+    return;
+  }
   async function send(batch) {
     if (!batch.length || !stillCurrent()) return;
     try {
@@ -459,9 +508,9 @@ async function addIcons(entries, revision, stillCurrent) {
   }
 
   for (let start = 0; start < entries.length && stillCurrent() && !loadingPaused; start += 16) {
-    const batch = entries.slice(start, start + 16)
+    const batch = await Promise.all(entries.slice(start, start + 16)
       .filter(({ key }) => !activeLabels.has(key) && !renderFailures.has(key))
-      .map((entry) => makeIcon(entry, revision));
+      .map((entry) => makeIcon(entry, revision)));
     await send(batch);
     await yieldFrame();
   }
@@ -502,8 +551,18 @@ async function resolveEntries(batch, stillCurrent) {
       counts.noField++;
       continue;
     }
-    const badge = measureBadge(content, CATEGORY_LABELS_VI[entry.category], labelConfig);
-    const placed = { ...entry, position, content, badge };
+    const category = CATEGORY_LABELS_VI[entry.category];
+    const caption = useNative() ? nativeCaption(content, category, labelConfig) : null;
+    // Native text needs no texture. Only the angle-dependent layout needs
+    // screen bounds, estimated conservatively because Trimble owns its font.
+    let badge;
+    if (caption && labelDisplayMode === "adaptive") {
+      const lines = caption.split("\n");
+      const width = lines.reduce((max, line) => Math.max(max, line.length), 0) * 9 + 18;
+      const height = Math.min(lines.length * 22 + 10, 900);
+      badge = { width: Math.min(width, 1200), height, top: -height / 2 };
+    } else if (!caption) badge = measureBadge(content, category, labelConfig);
+    const placed = { ...entry, position, content, caption, badge };
     if (labelDisplayMode === "adaptive") positioned.set(entry.key, placed);
     toDraw.push(placed);
   }
@@ -520,6 +579,7 @@ function viewportEstimate() {
 }
 
 async function reconcileLabels() {
+  if (renderError) return;
   const epoch = labelEpoch;
   const stillCurrent = () => epoch === labelEpoch;
   if (!labelsEnabled) {
@@ -551,7 +611,7 @@ async function reconcileLabels() {
     renderFailures.clear();
     counts = { noPosition: 0, noField: 0, unavailable: 0 };
     targetsDirty = false;
-    if (uncertainIcons.size) await clearUncertainIcons();
+    await clearUncertainIcons();
     if (!stillCurrent()) return;
     await removeIcons([...activeLabels.values()].filter(entry => !targetIndex.has(entry.key)), stillCurrent);
     if (!stillCurrent()) return;
@@ -587,7 +647,8 @@ async function reconcileLabels() {
       }
     }
   } else {
-    if (!camera && typeof viewerRef.getCamera === "function") {
+    if (!camera && !cameraRequested && typeof viewerRef.getCamera === "function") {
+      cameraRequested = true;
       try { camera = await viewerRef.getCamera(); } catch {}
       if (!stillCurrent()) return;
     }
@@ -621,7 +682,7 @@ async function reconcileLabels() {
   updateUIState(activeLabels.size, message, targetObjects.length);
   document.getElementById("label-pause").hidden = !warming && !loadingPaused;
   showProgressBar(warming, targetObjects.length ? resolved.size / targetObjects.length * 100 : 0);
-  if (warming) scheduleLabelRender(all ? 10 : 80);
+  if (warming) scheduleLabelRender(useNative() ? 0 : all ? 10 : 80);
 }
 
 const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -631,6 +692,7 @@ function getIconStyle() {
 }
 
 async function clearUncertainIcons() {
+  await nativeLayer?.reconcilePending();
   const icons = [...uncertainIcons.values()];
   for (let start = 0; start < icons.length; start += 96) {
     const chunk = icons.slice(start, start + 96);
@@ -679,6 +741,7 @@ function invalidateScope() {
 
 export function clearLabels() {
   labelsEnabled = false;
+  renderError = false;
   loadingPaused = false;
   labelEpoch++;
   clearTimeout(refreshTimer);
@@ -705,6 +768,7 @@ export async function resetModelView() {
 
 export function applyLabels() {
   if (!viewerRef) return;
+  cameraRequested = false;
   labelsEnabled = true;
   loadingPaused = false;
   document.getElementById("label-pause").textContent = "Tạm dừng";
@@ -718,6 +782,7 @@ function refreshLabels() {
   clearTimeout(refreshTimer);
   refreshTimer = null;
   if (!labelsEnabled) return;
+  renderError = false;
   targetsDirty = true;
   labelEpoch++;
   const { clickToSelect, zoomOnClick, ...appearance } = labelConfig;
@@ -889,6 +954,16 @@ const sampleObject = {
   assemblyPos: "B-12", length: 6.2, weight: 547, area: 10.8, volume: 0.07,
 };
 
+function useNative() {
+  return labelConfig.renderer === "native" && (!viewerRef || Boolean(nativeLayer));
+}
+
+function nativeColor(category) {
+  if (labelConfig.theme === "category") return CATEGORY_COLORS[category];
+  if (labelConfig.theme === "custom") return labelConfig.bgColor;
+  return labelConfig.theme === "light" ? "#ffffff" : "#15283b";
+}
+
 function updateLivePreview() {
   const canvas = document.getElementById("label-sample");
   const selected = focusedObject && targetIndex.has(objectKey(focusedObject)) ? focusedObject : null;
@@ -896,9 +971,19 @@ function updateLivePreview() {
   const content = getFormattedLabelText(obj, currentLabelField);
   const category = classifyObjectCategory(obj);
   document.getElementById("label-sample-source").textContent = obj === sampleObject ? "Cấu kiện mẫu" : obj.modelName || obj.name;
-  canvas.hidden = !content.text;
+  const native = useNative();
+  const sample = document.getElementById("label-native-sample");
+  sample.hidden = !native || !content.text;
+  canvas.hidden = native || !content.text;
   document.getElementById("label-sample-empty").hidden = Boolean(content.text);
   if (!content.text) return;
+  if (native) {
+    sample.textContent = nativeCaption(content, CATEGORY_LABELS_VI[category], labelConfig);
+    const color = nativeColor(category);
+    sample.style.color = color;
+    sample.style.background = inkFor(color) === "#ffffff" ? "#ffffff" : "#15283b";
+    return;
+  }
   const badge = measureBadge(content, CATEGORY_LABELS_VI[category], labelConfig);
   canvas.setAttribute("aria-label", [content.text, badge.detail].filter(Boolean).join(" · "));
   drawBadge(canvas, badge, labelConfig, CATEGORY_COLORS[category], true);
@@ -910,6 +995,23 @@ function syncStyleControls() {
     if (input.type === "checkbox") input.checked = value;
     else input.value = String(value);
   }
+  const native = useNative();
+  const renderer = document.getElementById("cfg-renderer");
+  renderer.value = native ? "native" : "badge";
+  const option = renderer.querySelector('option[value="native"]');
+  if (option) option.disabled = Boolean(viewerRef && !nativeLayer);
+  const theme = document.getElementById("cfg-theme");
+  if (theme.options) {
+    theme.options[0].textContent = native ? "Chữ tối" : "Nền tối";
+    theme.options[1].textContent = native ? "Chữ sáng" : "Nền sáng";
+  }
+  document.getElementById("label-custom-color-title").textContent = native ? "Màu chữ" : "Màu nền";
+  for (const key of ["fontSize", "shape", "clickToSelect"]) {
+    const field = document.getElementById("cfg-" + key).closest?.("label");
+    if (field) field.hidden = native;
+  }
+  document.getElementById("label-render-note").hidden = !native;
+  document.getElementById("label-preview-title").textContent = native ? "Nội dung nhãn" : "Xem trước";
   document.getElementById("label-color-control").hidden = labelConfig.theme !== "custom";
   document.getElementById("label-density-control").hidden = labelDisplayMode !== "adaptive";
 }
@@ -939,11 +1041,16 @@ export function initLabelPanel() {
     scheduleLabelRender(0);
   });
   by("btn-refresh-labels").addEventListener("click", () => {
+    cameraRequested = false;
     geometryCache.clear();
     geometryVersion++;
     refreshLabels();
   });
-  by("label-retry").addEventListener("click", () => scheduleLabelRender(0));
+  by("label-retry").addEventListener("click", () => {
+    renderError = false;
+    if (labelsEnabled) refreshLabels();
+    else scheduleLabelRender(0);
+  });
   by("btn-reset-3d-model").addEventListener("click", resetModelView);
   function showSettings(open) {
     by("label-settings-pane").hidden = !open;
@@ -988,7 +1095,7 @@ export function initLabelPanel() {
   by("btn-reset-label-style").addEventListener("click", () => {
     labelConfig = { ...DEFAULT_STYLE };
     currentLabelField = by("label-field-select").value = "smartName";
-    labelDisplayMode = by("label-display-mode").value = "all";
+    labelDisplayMode = by("label-display-mode").value = "adaptive";
     labelCategory = by("label-category-select").value = "all";
     labelLimit = 32;
     by("label-limit-select").value = String(labelLimit);
