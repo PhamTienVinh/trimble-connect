@@ -1,7 +1,7 @@
 {
   "title": "DDC Statistics",
   "description": "Explore BIM models, compare quantities, and control 3D labels in a shared workspace.",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "icon": "https://phamtienvinh.github.io/trimble-connect/icon.png",
-  "url": "https://phamtienvinh.github.io/trimble-connect/index.html?v=2.5.0"
+  "url": "https://phamtienvinh.github.io/trimble-connect/index.html?v=2.5.1"
 }

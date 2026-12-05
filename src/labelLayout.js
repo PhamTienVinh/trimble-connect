@@ -65,7 +65,7 @@ export function makeProjector(camera, width, height) {
 // Keep the arrow tip at the physical anchor even when the user raises the text.
 export function defaultCallout(entry, project) {
   const { position, badge, leaderScale } = entry;
-  return project?.shift(position, 18, -badge.height / 2 - 18) ||
+  return project?.shift(position, 18, -18) ||
     { x: position.x + leaderScale, y: position.y, z: position.z + leaderScale };
 }
 
@@ -75,23 +75,27 @@ export function placeCallouts(entries, project, { width, height, limit }, active
   const inside = (p, rect) => p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom;
   for (const entry of entries) {
     if (!project) {
-      placed.push({ ...entry, labelPosition: active.get(entry.key)?.labelPosition || defaultCallout(entry, null) });
+      placed.push({ ...entry, plateSide: "right", labelPosition: active.get(entry.key)?.labelPosition || defaultCallout(entry, null) });
     } else {
       const tip = project(entry.anchor);
       const base = project(entry.position);
       if (!tip || !base || tip.x < 0 || tip.y < 0 || tip.x > width || tip.y > height) continue;
       if (occupied.some(rect => inside(tip, rect))) continue;
-      const halfW = entry.badge.width / 2 + 4, halfH = entry.badge.height / 2 + 4;
+      const textWidth = entry.badge.width + 4, textHeight = entry.badge.height + 4;
       const previous = active.get(entry.key)?.labelPosition;
       const last = previous && project(previous);
       const candidates = [];
-      const centerX = Math.min(width - halfW, Math.max(halfW, base.x + 18));
       // A few pixels of hysteresis keep an already readable label steady.
-      if (last && Math.abs(last.x - centerX) <= 6 &&
-          Math.abs(Math.abs(last.y - base.y) - halfH - 14) <= 8) candidates.push({ ...last, previous });
-      for (const dy of [-halfH - 14, halfH + 14]) candidates.push({ x: centerX, y: base.y + dy });
+      if (last && Math.abs(Math.abs(last.x - base.x) - 18) <= 6 &&
+          Math.min(Math.abs(last.y - base.y + 18), Math.abs(last.y - base.y - textHeight - 18)) <= 8) candidates.push({ ...last, previous });
+      for (const dy of [-18, textHeight + 18]) {
+        for (const dx of [18, -18]) candidates.push({ x: base.x + dx, y: base.y + dy });
+      }
       for (const p of candidates) {
-        const left = p.x - halfW, right = p.x + halfW, top = p.y - halfH, bottom = p.y + halfH;
+        const plateSide = p.x >= tip.x ? "right" : "left";
+        const left = p.x - (plateSide === "left" ? textWidth : 4);
+        const right = p.x + (plateSide === "right" ? textWidth : 4);
+        const top = p.y - textHeight, bottom = p.y + 5;
         if (left < 0 || right > width || top < 0 || bottom > height || inside(tip, { left, right, top, bottom })) continue;
         // Reserve the short leader as well as the text so another name cannot
         // cover it or point through it in the adaptive view.
@@ -100,7 +104,7 @@ export function placeCallouts(entries, project, { width, height, limit }, active
         if (occupied.some(r => r.left < rect.right && r.right > rect.left && r.top < rect.bottom && r.bottom > rect.top)) continue;
         const labelPosition = p.previous || project.shift(entry.position, p.x - base.x, p.y - base.y);
         occupied.push(rect);
-        placed.push({ ...entry, labelPosition });
+        placed.push({ ...entry, labelPosition, plateSide });
         break;
       }
     }

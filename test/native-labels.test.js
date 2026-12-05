@@ -23,10 +23,10 @@ test("native labels send text and millimetres, match reassigned IDs across model
       for (const item of payload) {
         assert.deepEqual(item.color, { r: 18, g: 52, b: 86, a: 255 });
         assert.equal(item.iconPath, undefined);
-        assert.equal(item.text, entries[0].caption);
-        assert.deepEqual(item.start, { positionX: 2000, positionY: -2000, positionZ: 400 });
-        assert.deepEqual([item.end.positionX, item.end.positionY, item.end.positionZ], [1750, -2000, 150]);
-        assert.equal(item.end.objectId, 14);
+        assert.equal(item.text.split("\u2063")[0], entries[0].caption);
+        assert.deepEqual(item.end, { positionX: 2000, positionY: -2000, positionZ: 400 });
+        assert.deepEqual([item.start.positionX, item.start.positionY, item.start.positionZ], [1750, -2000, 150]);
+        assert.equal(item.start.objectId, 14);
       }
       const converted = payload.map((item, index) => ({ ...item, id: 10 + index }));
       scene.push(...converted);
@@ -59,7 +59,7 @@ test("native callouts keep their physical tip, avoid ambiguous leaders and reuse
     assert.deepEqual(results.map(r => r.key), ["A:1", "A:2"]);
     const [placed] = results;
     assert.equal(placed.anchor, anchor);
-    assert.ok(Math.abs(project(placed.position).y - project(placed.labelPosition).y - 34) < 1e-8);
+    assert.ok(Math.abs(project(placed.position).y - project(placed.labelPosition).y - 18) < 1e-8);
     const active = new Map(results.map(r => [r.key, r]));
     assert.equal(placeCallouts(entries, project, view, active)[0].labelPosition, placed.labelPosition);
     const [fallback] = placeCallouts(entries, null, { limit: 1 }, new Map());
@@ -77,14 +77,16 @@ test("label plates reuse images across names, wrap long identifiers, and migrate
     assert.ok(badge.caption.includes("\n"));
     assert.ok(badge.side >= badge.height && badge.width >= 200);
     const a = nativeTextBounds("THÉP BF11"), b = nativeTextBounds("THÉP BF12");
-    assert.equal(plateImage(a.aspect, plateColor("#15283b")), plateImage(b.aspect, plateColor("#15283b")));
+    assert.equal(plateImage(a.aspect, plateColor("#15283b"), "right"), plateImage(b.aspect, plateColor("#15283b"), "right"));
     for (const tone of ["#ffffff", "#101820"]) {
       for (const aspect of [1, 1.5, 2, 3, 4, 6, 8, 12, 16]) {
-        const url = new URL(plateImage(aspect, tone));
+        for (const direction of ["left", "right"]) {
+        const url = new URL(plateImage(aspect, tone, direction));
         assert.ok(url.pathname.startsWith("/extension/label-plates/"));
         const data = readFileSync(new URL("../public/" + url.pathname.slice("/extension/".length), import.meta.url));
         assert.equal(data.subarray(1, 4).toString(), "PNG");
         assert.equal(data.readUInt32BE(16), data.readUInt32BE(20));
+        }
       }
     }
     assert.notEqual(plateColor("#ffffff"), plateColor("#15283b"));
@@ -131,7 +133,23 @@ test("shuffled ID-only receipts map identical captions to their actual models", 
   const added = await layer.add([entry("tekla"), entry("revit")], "r1", () => null, () => true);
   assert.deepEqual(added.map(record => [record.key, record.markupId]), [["tekla:14", 51], ["revit:14", 52]]);
   await layer.remove([52]);
-  assert.equal(scene[0].end.modelId, "tekla");
+  assert.equal(scene[0].start.modelId, "tekla");
+});
+
+test("live-style readback recovers opaque IDs and normalized picks without claiming pre-existing notes", async () => {
+  const prior = { id: "existing", text: "Project note" };
+  let scene = [prior];
+  const layer = new NativeLabels({
+    getTextMarkups: async () => scene,
+    addTextMarkup: async marks => {
+      scene.push(...marks.map((m, i) => ({ id: "host-" + i, text: m.text, start: {}, end: {} })).reverse());
+    },
+    removeMarkups: async ids => { scene = scene.filter(record => !ids.includes(record.id)); },
+  });
+  const added = await layer.add([entry("tekla"), entry("revit")], "r1", () => null, () => true);
+  assert.deepEqual(added.map(r => r.markupId), ["host-0", "host-1"]);
+  await layer.remove(added.map(r => r.markupId));
+  assert.deepEqual(scene, [prior]);
 });
 
 test("missing acknowledgements are read back without claiming other marks with the same caption", async () => {

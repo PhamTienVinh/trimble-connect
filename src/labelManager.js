@@ -498,8 +498,8 @@ async function addNativeBatch(batch, revision, stillCurrent) {
   const plates = new Map();
   if (hasBackdrop()) {
     for (const entry of batch) {
-      const icon = { id: nextIconId++, position: entry.labelPosition, size: entry.badge.side,
-        iconPath: plateImage(entry.badge.aspect, plateColor(nativeColor(entry.category))) };
+      const icon = { id: nextIconId++, position: entry.labelPosition, size: Math.ceil(entry.badge.side * 392 / 192),
+        iconPath: plateImage(entry.badge.aspect, plateColor(nativeColor(entry.category)), entry.plateSide) };
       plates.set(entry.key, icon);
       uncertainIcons.set(icon.id, icon);
     }
@@ -698,7 +698,11 @@ async function reconcileLabels() {
   if (all) {
     if (pendingIcons.size) {
       const batch = [...pendingIcons.values()].slice(0, 80);
-      if (useNative()) for (const entry of batch) entry.labelPosition = defaultCallout(entry, project);
+      if (useNative()) for (const entry of batch) {
+        entry.labelPosition = defaultCallout(entry, project);
+        const tip = project?.(entry.anchor), label = project?.(entry.labelPosition);
+        entry.plateSide = tip && label && label.x < tip.x ? "left" : "right";
+      }
       await addIcons(batch, revision, stillCurrent);
       if (!stillCurrent()) return;
       for (const { key } of batch) {
@@ -1200,6 +1204,8 @@ function updateUIState(count = 0, message = null, total = 0) {
   const coverage = document.getElementById("label-coverage-note");
   coverage.textContent = labelsEnabled ? notes.join(" · ") : "";
   coverage.hidden = !coverage.textContent;
+  document.getElementById("label-receipt-info").hidden = !labelsEnabled || !renderFailures.size || !nativeLayer?.lastIssue;
+  document.getElementById("label-receipt-text").textContent = nativeLayer?.lastIssue || "";
 }
 
 function matchingPreviewObjects() {
