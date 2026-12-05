@@ -237,6 +237,10 @@
           <span class="label-switch" aria-hidden="true"></span><span class="button-label-text">Bật nhãn</span>
         </button>
       </header>
+      <div id="label-pick-panel" class="label-pick-panel" hidden>
+        <label class="label-field"><span id="label-pick-title">Có nhiều nhãn tại điểm bấm</span><select id="label-pick-options"></select></label>
+        <button type="button" id="label-pick-dismiss" class="btn-subtle" aria-label="Đóng danh sách nhãn tại điểm bấm"><span data-icon="close"></span></button>
+      </div>
       <figure class="label-stage">
         <figcaption><strong id="label-preview-title">Nội dung nhãn</strong><span id="label-sample-source">Cấu kiện mẫu</span></figcaption>
         <div class="label-stage-art"><canvas id="label-sample" role="img"></canvas><span id="label-native-sample" hidden></span><p id="label-sample-empty" hidden>Trường đã chọn chưa có dữ liệu.</p></div>
@@ -260,9 +264,10 @@
         </section>
         <section id="label-settings-pane" aria-label="Thiết lập nhãn" hidden>
           <fieldset><legend>Kiểu nhãn</legend>
-            <p id="label-render-note">Viewer vẽ chữ và đặt cỡ chữ. Để chọn cấu kiện, bấm tên trong danh sách.</p>
+            <p id="label-render-note">Đường dẫn nối tên với cấu kiện. Bấm vào nền nhãn để chọn đúng cấu kiện.</p>
             <div class="label-grid">
               <label class="label-field">Cách hiển thị<select id="cfg-renderer" data-style="renderer"><option value="native">Chữ trực tiếp</option><option value="badge">Thẻ tùy chỉnh</option></select></label>
+              <label class="label-check" id="label-backdrop-control"><input id="cfg-backdrop" type="checkbox" data-style="backdrop" checked><span>Nền tương phản sau chữ</span></label>
               <label class="label-field">Cỡ chữ<select id="cfg-fontSize" data-style="fontSize"><option value="16">16 · Vừa</option><option value="20">20 · Lớn</option><option value="24">24 · Rất lớn</option><option value="28">28 · Cực lớn</option></select></label>
               <label class="label-field">Màu nhãn<select id="cfg-theme" data-style="theme"><option value="dark">Nền tối</option><option value="light">Nền sáng</option><option value="category">Theo loại</option><option value="custom">Tự chọn</option></select></label>
               <label class="label-field label-color" id="label-color-control" hidden><span id="label-custom-color-title">Màu chữ</span><input id="cfg-bgColor" data-style="bgColor" type="color"></label>

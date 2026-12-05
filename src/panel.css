@@ -407,8 +407,14 @@ select {
 .label-stage figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 9px; background: #f2f6f3ef; font-size: 12px; }
 .label-stage figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .label-stage-art { display: grid; place-items: center; min-height: 70px; padding: 6px; }
+.label-pick-panel { display: flex; align-items: end; gap: 8px; padding: 8px 10px; background: var(--label-soft); border: 1px solid var(--label-line); border-radius: 8px; }
+.label-pick-panel label { flex: 1; min-width: 0; }
 #label-sample { display: block; max-width: 100%; height: auto; }
-#label-native-sample { max-width: 100%; padding: 5px 9px; border-radius: 5px; background: var(--surface); color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; font-weight: 600; }
+#label-native-sample { position: relative; max-width: 100%; margin-bottom: 15px; padding: 4px 10px; border-radius: 6px; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; font: 600 16px/1.35 "Segoe UI", Arial, sans-serif; text-align: center; }
+#label-native-sample[data-plate="true"] { outline: 1px solid #85958f; }
+#label-native-sample::before, #label-native-sample::after { content: ""; position: absolute; background: currentColor; pointer-events: none; }
+#label-native-sample::before { width: 2px; height: 15px; top: 100%; left: 42%; transform: skewX(-32deg); transform-origin: top; }
+#label-native-sample::after { width: 5px; height: 5px; top: calc(100% + 12px); left: calc(42% - 10px); border-radius: 50%; box-shadow: 0 0 0 1px #718079; }
 #label-render-note { margin: 0 0 7px; font-size: 12px; color: var(--muted); }
 #label-sample-empty { font-size: 12px; background: var(--surface); padding: 3px 6px; }
 .label-workspace { display: flex; flex: 1 0 165px; min-height: 0; flex-direction: column; overflow: hidden; }

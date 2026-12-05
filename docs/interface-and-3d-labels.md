@@ -34,3 +34,12 @@
 - [ ] Nghiệm thu bằng mô hình thật trên Trimble Connect. Đối chiếu số nhãn với số cấu kiện có hình học và đo độ trễ khi bật toàn bộ trong dự án lớn.
 
 Chế độ Toàn bộ ưu tiên độ bao phủ. Khi nhiều tâm cấu kiện chiếu vào cùng vùng màn hình, chế độ Gọn giúp đọc từng nhãn. Tốc độ thực tế phụ thuộc số lượng texture, cấu hình máy và phản hồi API của Viewer.
+
+## Phiên 2.5.0 · Đọc nhãn và nhận diện cấu kiện
+
+- [x] Giữ chữ do Viewer vẽ. Thêm nền sáng hoặc tối theo màu chữ và cho phép tắt nền trong Thiết lập.
+- [x] Tách vị trí chữ khỏi điểm neo. Gắn đầu đường dẫn với cả mã mô hình và runtime ID. Khi đổi độ nâng, chỉ vị trí chữ dịch chuyển.
+- [x] Trong chế độ mặc định **Theo góc nhìn**, ưu tiên cấu kiện đang chọn và dành chỗ cho cả chữ lẫn đường dẫn. Giữ vị trí nhãn khi camera chỉ thay đổi nhẹ.
+- [x] Bấm nền để chọn cấu kiện. Nếu Viewer báo bấm trúng nhiều nhãn, hiện các lựa chọn kèm mã và tên mô hình.
+- [x] Kiểm thử bật, tắt, đổi nền, khôi phục sau lỗi ghi một phần và giữ ghi chú riêng của dự án. Trên Chrome với Viewer giả lập, 3.136 cấu kiện tạo đủ 3.136 cặp chữ và nền, truyền khoảng 1,34 MB và không mã hóa chữ thành ảnh.
+- [ ] Nghiệm thu trên Viewer thật ở vùng nhiều dầm giao nhau. Đối chiếu vị trí nền so với chữ, đầu đường dẫn, cấu kiện được chọn và độ mượt khi xoay trên máy sử dụng thực tế.

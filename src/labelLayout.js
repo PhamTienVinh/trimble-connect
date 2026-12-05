@@ -41,13 +41,72 @@ export function makeProjector(camera, width, height) {
   const ortho = camera.projectionType === "ortho";
   if (ortho && !(camera.orthoSize > 0)) return null;
   const halfAngle = Math.max(10, Math.min(150, camera.fieldOfView || 60)) * Math.PI / 360;
-  return (point) => {
+  const pixelScale = depth => (ortho ? camera.orthoSize : 2 * depth * Math.tan(halfAngle)) / height;
+  const project = (point) => {
     const offset = subtract(point, origin);
     const depth = dot(offset, forward);
     if (depth <= 0) return null;
-    const heightWorld = ortho ? camera.orthoSize : 2 * depth * Math.tan(halfAngle);
-    return { x: width / 2 + dot(offset, right) * height / heightWorld, y: height / 2 - dot(offset, up) * height / heightWorld };
+    const scale = pixelScale(depth);
+    return { x: width / 2 + dot(offset, right) / scale, y: height / 2 - dot(offset, up) / scale };
   };
+  project.shift = (point, dx, dy) => {
+    const depth = dot(subtract(point, origin), forward);
+    if (depth <= 0) return null;
+    const scale = pixelScale(depth);
+    return {
+      x: point.x + (right.x * dx - up.x * dy) * scale,
+      y: point.y + (right.y * dx - up.y * dy) * scale,
+      z: point.z + (right.z * dx - up.z * dy) * scale,
+    };
+  };
+  return project;
+}
+
+// Keep the arrow tip at the physical anchor even when the user raises the text.
+export function defaultCallout(entry, project) {
+  const { position, badge, leaderScale } = entry;
+  return project?.shift(position, 18, -badge.height / 2 - 18) ||
+    { x: position.x + leaderScale, y: position.y, z: position.z + leaderScale };
+}
+
+export function placeCallouts(entries, project, { width, height, limit }, active) {
+  const placed = [];
+  const occupied = [];
+  const inside = (p, rect) => p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom;
+  for (const entry of entries) {
+    if (!project) {
+      placed.push({ ...entry, labelPosition: active.get(entry.key)?.labelPosition || defaultCallout(entry, null) });
+    } else {
+      const tip = project(entry.anchor);
+      const base = project(entry.position);
+      if (!tip || !base || tip.x < 0 || tip.y < 0 || tip.x > width || tip.y > height) continue;
+      if (occupied.some(rect => inside(tip, rect))) continue;
+      const halfW = entry.badge.width / 2 + 4, halfH = entry.badge.height / 2 + 4;
+      const previous = active.get(entry.key)?.labelPosition;
+      const last = previous && project(previous);
+      const candidates = [];
+      const centerX = Math.min(width - halfW, Math.max(halfW, base.x + 18));
+      // A few pixels of hysteresis keep an already readable label steady.
+      if (last && Math.abs(last.x - centerX) <= 6 &&
+          Math.abs(Math.abs(last.y - base.y) - halfH - 14) <= 8) candidates.push({ ...last, previous });
+      for (const dy of [-halfH - 14, halfH + 14]) candidates.push({ x: centerX, y: base.y + dy });
+      for (const p of candidates) {
+        const left = p.x - halfW, right = p.x + halfW, top = p.y - halfH, bottom = p.y + halfH;
+        if (left < 0 || right > width || top < 0 || bottom > height || inside(tip, { left, right, top, bottom })) continue;
+        // Reserve the short leader as well as the text so another name cannot
+        // cover it or point through it in the adaptive view.
+        const rect = { left: Math.min(left, tip.x - 4), right: Math.max(right, tip.x + 4),
+          top: Math.min(top, tip.y - 4), bottom: Math.max(bottom, tip.y + 4) };
+        if (occupied.some(r => r.left < rect.right && r.right > rect.left && r.top < rect.bottom && r.bottom > rect.top)) continue;
+        const labelPosition = p.previous || project.shift(entry.position, p.x - base.x, p.y - base.y);
+        occupied.push(rect);
+        placed.push({ ...entry, labelPosition });
+        break;
+      }
+    }
+    if (placed.length >= limit) break;
+  }
+  return placed;
 }
 
 export function placeLabels(entries, project, { width, height, size, limit }) {

@@ -1,16 +1,17 @@
 // TextMarkup picks use millimetres. PointIcon and the geometry cache use metres.
 // Keep the full payload until the Viewer acknowledges the batch so a retry can
 // reconcile a partial response without removing unrelated annotations.
-function asPick(entry) {
+function asPick(point) {
   return {
-    positionX: entry.position.x * 1000, positionY: entry.position.y * 1000,
-    positionZ: entry.position.z * 1000, modelId: entry.obj.modelId, objectId: entry.obj.id,
+    positionX: point.x * 1000, positionY: point.y * 1000, positionZ: point.z * 1000,
   };
 }
 
 function fingerprint(markup) {
   const p = markup.start || {};
-  return JSON.stringify([markup.text, p.modelId, p.objectId, p.positionX, p.positionY, p.positionZ]);
+  const end = markup.end || {};
+  return JSON.stringify([markup.text, p.positionX, p.positionY, p.positionZ,
+    end.modelId, end.objectId, end.positionX, end.positionY, end.positionZ]);
 }
 
 export function nativeCaption(content, category, style) {
@@ -33,8 +34,9 @@ export class NativeLabels {
     const items = entries.map(entry => {
       while (this.existing.has(this.nextId)) this.nextId++;
       const id = this.nextId++;
-      const start = asPick(entry);
-      const markup = { id, text: entry.caption, start, end: { ...start } };
+      const start = asPick(entry.labelPosition);
+      const end = { ...asPick(entry.anchor), modelId: entry.obj.modelId, objectId: entry.obj.id };
+      const markup = { id, text: entry.caption, start, end };
       const hex = colorFor(entry.category);
       if (hex) {
         const rgb = parseInt(hex.slice(1), 16);
@@ -51,23 +53,23 @@ export class NativeLabels {
       byId.set(record.id, record);
       byPick.set(fingerprint(record), record);
     }
-    // Some hosts acknowledge only part of a successful batch. On readback,
-    // accept only our requested IDs at their matching text and anchor.
-    if (byId.size < items.length) {
+    // Hosts may return only IDs, in a different order. Join their readback
+    // to our physical endpoints before associating a plate with an object.
+    if (items.some(({ markup }) => !byId.has(markup.id) && !byPick.has(fingerprint(markup)))) {
       for (const record of await this.api.getTextMarkups() || []) {
         const expected = this.pending.get(record.id);
         if (expected && fingerprint(record) === fingerprint(expected)) byId.set(record.id, record);
+        if (byId.has(record.id) && record.start && record.end) byPick.set(fingerprint(record), record);
       }
     }
     const added = [];
-    for (const [index, { entry, markup }] of items.entries()) {
-      const ack = byId.get(markup.id) || byPick.get(fingerprint(markup)) ||
-        (received.length === items.length ? received[index] : null);
+    for (const { entry, markup } of items) {
+      const ack = byId.get(markup.id) || byPick.get(fingerprint(markup));
       if (!Number.isSafeInteger(ack?.id) || this.existing.has(ack.id)) continue;
       this.pending.delete(markup.id);
       this.existing.add(ack.id);
       this.owned.set(ack.id, fingerprint(ack.start ? ack : markup));
-      added.push({ key: entry.key, obj: entry.obj, markupId: ack.id, revision });
+      added.push({ key: entry.key, obj: entry.obj, markupId: ack.id, labelPosition: entry.labelPosition, revision });
     }
     return added;
   }

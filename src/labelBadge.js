@@ -1,15 +1,15 @@
 // Dimensions below are logical screen pixels. The Viewer gets a square image
 // centered on its anchor, while the settings panel shows the painted region.
 export const DEFAULT_STYLE = Object.freeze({
-  renderer: "native", fontSize: 20, theme: "dark", bgColor: "#194c68", shape: "leader",
+  renderer: "native", backdrop: true, fontSize: 20, theme: "dark", bgColor: "#194c68", shape: "leader",
   showDetails: false, addCategoryPrefix: false, fallbackToName: true,
-  anchorPos: "topSurface", zOffset: 0, unitScale: "m", clickToSelect: true, zoomOnClick: true,
+  anchorPos: "centroid", zOffset: 0, unitScale: "m", clickToSelect: true, zoomOnClick: true,
 });
 
 export function readStyle(stored) {
   const style = { ...DEFAULT_STYLE };
   if (!stored || typeof stored !== "object") return style;
-  for (const key of ["showDetails", "addCategoryPrefix", "fallbackToName", "clickToSelect", "zoomOnClick"]) {
+  for (const key of ["backdrop", "showDetails", "addCategoryPrefix", "fallbackToName", "clickToSelect", "zoomOnClick"]) {
     if (typeof stored[key] === "boolean") style[key] = stored[key];
   }
   const options = {
