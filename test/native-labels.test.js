@@ -78,14 +78,20 @@ test("label plates reuse images across names, wrap long identifiers, and migrate
     assert.ok(badge.side >= badge.height && badge.width >= 200);
     const a = nativeTextBounds("THÉP BF11"), b = nativeTextBounds("THÉP BF12");
     assert.equal(plateImage(a.aspect, plateColor("#15283b"), "right"), plateImage(b.aspect, plateColor("#15283b"), "right"));
+    const compact = nativeTextBounds("THÉP I:BF11-400X372X6X14:6290211", 112);
+    const point = { x: 0, y: 0, z: 0 };
+    const view = { width: 360, height: 500, limit: 16 };
+    const project = makeProjector({ position: { x: 0, y: 0, z: 10 }, lookAt: point }, view.width, view.height);
+    const layout = placeCallouts([{ key: "beam", position: point, anchor: point, badge: compact }], project, view, new Map());
+    assert.equal(layout.length, 1, "a centrally located beam still fits in a narrow camera viewport");
     for (const tone of ["#ffffff", "#101820"]) {
       for (const aspect of [1, 1.5, 2, 3, 4, 6, 8, 12, 16]) {
         for (const direction of ["left", "right"]) {
-        const url = new URL(plateImage(aspect, tone, direction));
-        assert.ok(url.pathname.startsWith("/extension/label-plates/"));
-        const data = readFileSync(new URL("../public/" + url.pathname.slice("/extension/".length), import.meta.url));
-        assert.equal(data.subarray(1, 4).toString(), "PNG");
-        assert.equal(data.readUInt32BE(16), data.readUInt32BE(20));
+          const url = new URL(plateImage(aspect, tone, direction));
+          assert.ok(url.pathname.startsWith("/extension/label-plates/"));
+          const data = readFileSync(new URL("../public/" + url.pathname.slice("/extension/".length), import.meta.url));
+          assert.equal(data.subarray(1, 4).toString(), "PNG");
+          assert.equal(data.readUInt32BE(16), data.readUInt32BE(20));
         }
       }
     }
