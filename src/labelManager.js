@@ -45,6 +45,8 @@ let labelEpoch = 0;
 let styleRevision = "";
 let camera = null;
 let cameraTimer;
+let plateCamera;
+let plateTurns = [];
 let cameraRequested = false;
 
 let targetsDirty = true;
@@ -294,13 +296,21 @@ export function initLabelManager(api, viewer) {
     }
     if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
   });
-  window.addEventListener("resize", () => { if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(); });
+  let lastWrap = wrapWidth();
+  window.addEventListener("resize", () => {
+    const width = wrapWidth();
+    if (labelsEnabled && labelDisplayMode === "adaptive") {
+      if (useNative() && width !== lastWrap) refreshLabels();
+      else scheduleLabelRender();
+    }
+    lastWrap = width;
+  });
   window.addEventListener("objects-visibility-changed", () => { if (labelScope === "visible") invalidateScope(); });
   onEvent("viewer.onCameraChanged", (event) => {
     clearTimeout(cameraTimer);
     cameraTimer = setTimeout(() => {
       camera = event?.data || event;
-      if (labelsEnabled && labelDisplayMode === "adaptive") scheduleLabelRender(0);
+      if (labelsEnabled && (labelDisplayMode === "adaptive" || (useNative() && hasBackdrop()))) scheduleLabelRender(0);
     }, 160);
   });
   onEvent("viewer.onModelStateChanged", () => {
@@ -500,20 +510,24 @@ async function addNativeBatch(batch, revision, stillCurrent) {
     for (const entry of batch) {
       const icon = { id: nextIconId++, position: entry.labelPosition, size: Math.ceil(entry.badge.side * 392 / 192),
         iconPath: plateImage(entry.badge.aspect, plateColor(nativeColor(entry.category)), entry.plateSide) };
-      plates.set(entry.key, icon);
+      plates.set(entry.key, { icon, entry });
       uncertainIcons.set(icon.id, icon);
     }
   }
   try {
-    if (plates.size) await viewerRef.addIcon([...plates.values()]);
+    if (plates.size) await viewerRef.addIcon([...plates.values()].map(plate => plate.icon));
     if (!stillCurrent()) return;
     const added = await nativeLayer.add(batch, revision, nativeColor, stillCurrent);
     for (const item of added) {
-      const plate = plates.get(item.key);
-      if (plate) {
-        uncertainIcons.delete(plate.id);
-        item.icon = { ...plate, iconPath: "" };
-        activeByIconId.set(plate.id, item);
+      const pair = plates.get(item.key);
+      if (pair) {
+        uncertainIcons.delete(pair.icon.id);
+        item.icon = { ...pair.icon, iconPath: "" };
+        item.anchor = pair.entry.anchor;
+        item.plateSide = pair.entry.plateSide;
+        item.aspect = pair.entry.badge.aspect;
+        item.tone = plateColor(nativeColor(pair.entry.category));
+        activeByIconId.set(pair.icon.id, item);
       }
       activeLabels.set(item.key, item);
     }
@@ -608,7 +622,7 @@ async function resolveEntries(batch, stillCurrent) {
       continue;
     }
     const category = CATEGORY_LABELS_VI[entry.category];
-    const badge = useNative() ? nativeTextBounds(nativeCaption(content, category, labelConfig)) : measureBadge(content, category, labelConfig);
+    const badge = useNative() ? nativeTextBounds(nativeCaption(content, category, labelConfig), wrapWidth()) : measureBadge(content, category, labelConfig);
     const position = { ...anchor, z: anchor.z + labelConfig.zOffset };
     const box = geometryCache.get(entry.key)?.box;
     const span = box ? Math.max(box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z) : 0;
@@ -627,6 +641,35 @@ function viewportEstimate() {
     width: Math.min(1440, Math.max(360, screenWidth - window.innerWidth - 20)),
     height: Math.min(900, Math.max(320, screenHeight - 130)),
   };
+}
+
+function wrapWidth() {
+  if (labelDisplayMode === "all") return 275;
+  return Math.max(96, Math.min(275, Math.floor((viewportEstimate().width / 2 - 56) / 16) * 16));
+}
+
+async function alignVisiblePlates(project, width, height) {
+  if (!project || !hasBackdrop() || !useNative()) return false;
+  if (plateCamera !== camera) {
+    plateCamera = camera;
+    plateTurns = [];
+    for (const item of activeLabels.values()) {
+      if (!item.anchor || !item.icon) continue;
+      const tip = project(item.anchor), label = project(item.labelPosition);
+      if (!tip || !label || label.x < -item.icon.size || label.x > width + item.icon.size ||
+          label.y < -item.icon.size || label.y > height + item.icon.size) continue;
+      const side = label.x < tip.x ? "left" : "right";
+      if (side !== item.plateSide) plateTurns.push({ item, side });
+    }
+  }
+  const batch = plateTurns.splice(0, 48).filter(({ item }) => activeLabels.get(item.key) === item);
+  if (batch.length) {
+    for (const { item } of batch) item.plateSide = null;
+    await viewerRef.removeIcon(batch.map(({ item }) => item.icon));
+    await viewerRef.addIcon(batch.map(({ item, side }) => ({ ...item.icon, iconPath: plateImage(item.aspect, item.tone, side) })));
+    for (const { item, side } of batch) item.plateSide = side;
+  }
+  return plateTurns.length > 0;
 }
 
 async function reconcileLabels() {
@@ -725,13 +768,16 @@ async function reconcileLabels() {
     const layout = useNative() ? placeCallouts(candidates(), project, bounds, activeLabels) : placeLabels(candidates(), project, bounds);
     const desired = new Map(layout.map(entry => [entry.key, entry]));
     await removeIcons([...activeLabels.values()].filter(entry => !desired.has(entry.key) || entry.revision !== revision ||
-      (entry.markupId !== undefined && entry.labelPosition !== desired.get(entry.key)?.labelPosition)), stillCurrent);
+      (entry.markupId !== undefined && (entry.labelPosition !== desired.get(entry.key)?.labelPosition ||
+        (entry.icon && entry.plateSide !== desired.get(entry.key)?.plateSide)))), stillCurrent);
     if (!stillCurrent()) return;
     await addIcons(layout, revision, stillCurrent);
     if (!stillCurrent()) return;
   }
 
   const warming = resolved.size < targetObjects.length || (all && pendingIcons.size > 0);
+  const turning = !warming && all && await alignVisiblePlates(project, width, height);
+  if (!stillCurrent()) return;
   const message = !targetObjects.length ? "Không có đối tượng trong phạm vi này."
     : warming ? "Đang xử lý vị trí và gắn nhãn…"
     : missingProjection && positioned.size ? "Chưa đủ dữ liệu camera. Đang hiện một tập nhãn ưu tiên."
@@ -740,13 +786,13 @@ async function reconcileLabels() {
   updateUIState(activeLabels.size, message, targetObjects.length);
   document.getElementById("label-pause").hidden = !warming && !loadingPaused;
   showProgressBar(warming, targetObjects.length ? resolved.size / targetObjects.length * 100 : 0);
-  if (warming) scheduleLabelRender(useNative() ? 0 : all ? 10 : 80);
+  if (warming || turning) scheduleLabelRender(useNative() ? 0 : all ? 10 : 80);
 }
 
 const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function getIconStyle() {
-  return JSON.stringify([styleRevision, geometryVersion]);
+  return JSON.stringify([styleRevision, geometryVersion, useNative() ? wrapWidth() : 0]);
 }
 
 async function clearUncertainIcons() {
@@ -803,6 +849,8 @@ function invalidateScope() {
 }
 
 export function clearLabels() {
+  plateTurns = [];
+  plateCamera = null;
   document.getElementById("label-pick-panel").hidden = true;
   labelsEnabled = false;
   renderError = false;
@@ -843,6 +891,8 @@ export function applyLabels() {
 }
 
 function refreshLabels() {
+  plateCamera = null;
+  plateTurns = [];
   document.getElementById("label-pick-panel").hidden = true;
   clearTimeout(refreshTimer);
   refreshTimer = null;
@@ -1047,10 +1097,10 @@ function updateLivePreview() {
   document.getElementById("label-sample-empty").hidden = Boolean(content.text);
   if (!content.text) return;
   if (native) {
-    sample.textContent = nativeTextBounds(nativeCaption(content, CATEGORY_LABELS_VI[category], labelConfig)).caption;
+    sample.textContent = nativeTextBounds(nativeCaption(content, CATEGORY_LABELS_VI[category], labelConfig), wrapWidth()).caption;
     const color = nativeColor(category);
     sample.style.color = color;
-    sample.style.background = hasBackdrop() ? plateColor(color) : "transparent";
+    sample.style.background = hasBackdrop() ? plateColor(color) + "4d" : "transparent";
     sample.setAttribute("data-plate", String(hasBackdrop()));
     return;
   }
@@ -1087,9 +1137,7 @@ function syncStyleControls() {
   if (clickControl) clickControl.hidden = native && !hasBackdrop();
   const note = document.getElementById("label-render-note");
   note.hidden = !native;
-  note.textContent = hasBackdrop() && labelConfig.clickToSelect
-    ? "Đường dẫn nối tên với cấu kiện. Bấm vào nền nhãn để chọn đúng cấu kiện."
-    : "Đường dẫn nối tên với cấu kiện. Bấm một tên trong danh sách để chọn cấu kiện.";
+  note.textContent = "Bấm tên trên mô hình để tô sáng đường dẫn. Bấm tên trong danh sách để chọn cấu kiện.";
   document.getElementById("label-preview-title").textContent = native ? "Nội dung nhãn" : "Xem trước";
   document.getElementById("label-color-control").hidden = labelConfig.theme !== "custom";
   document.getElementById("label-density-control").hidden = labelDisplayMode !== "adaptive";

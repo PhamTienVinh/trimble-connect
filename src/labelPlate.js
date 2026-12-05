@@ -10,17 +10,17 @@ export function plateColor(ink) {
 
 // Trimble sets the native markup font. Reserve a little space around each
 // line, then reuse the same plain texture across captions of similar shape.
-export function nativeTextBounds(caption) {
+export function nativeTextBounds(caption, wrapWidth = 275) {
   measure ||= document.createElement("canvas").getContext("2d");
   measure.font = '24px Arial, sans-serif';
   const lines = [];
   for (let line of caption.split("\n")) {
-    while (measure.measureText(line).width > 275) {
+    while (measure.measureText(line).width > wrapWidth) {
       const chars = Array.from(line);
       let low = 1, high = chars.length;
       while (low < high) {
         const mid = Math.ceil((low + high) / 2);
-        if (measure.measureText(chars.slice(0, mid).join("")).width <= 275) low = mid;
+        if (measure.measureText(chars.slice(0, mid).join("")).width <= wrapWidth) low = mid;
         else high = mid - 1;
       }
       const fit = chars.slice(0, low).join("");
@@ -47,7 +47,7 @@ export function plateImage(aspect, color, direction) {
   // PointIcon URLs are resolved by the host, across the extension iframe.
   // A stable absolute URL lets the host reuse the same texture for many names.
   const tone = color === "#ffffff" ? "paper" : "ink";
-  const path = new URL("./label-plates/" + tone + "-" + aspect + "-" + direction + ".png", document.baseURI).href;
+  const path = new URL("./label-plates/" + tone + "-" + aspect + "-" + direction + ".png?v=2", document.baseURI).href;
   images.set(key, path);
   return path;
 }

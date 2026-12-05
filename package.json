@@ -1,6 +1,6 @@
 {
   "name": "ddc-statistics",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "description": "Trimble Connect 3D Extension - DDC Statistics",
   "type": "module",
   "scripts": {
